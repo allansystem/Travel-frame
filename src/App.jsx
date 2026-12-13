@@ -31,10 +31,22 @@ const DEFAULT_DAY_INFO_CONFIG = {
   weatherPosition: 'top-right',
   portraitClockPosition: 'top-center',
   portraitWeatherPosition: 'bottom-center',
+  landscapeLayout: {
+    clock: { x: 0, y: 0, w: 6, h: 3 },
+    weather: { x: 6, y: 0, w: 6, h: 4 }
+  },
+  portraitLayout: {
+    clock: { x: 0, y: 0, w: 6, h: 4 },
+    weather: { x: 0, y: 4, w: 6, h: 5 }
+  },
   clockSize: 'large',
   weatherSize: 'large',
   theme: 'aurora-dawn',
   cityName: ''
+};
+
+const checkRectOverlap = (a, b) => {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 };
 
 const DAY_INFO_POSITIONS = [
@@ -187,6 +199,9 @@ export default function TravelFrameApp() {
 
   // Painel Informações do Dia (Configuração de Data, Hora e Clima)
   const [dayInfoConfig, setDayInfoConfig] = useState(DEFAULT_DAY_INFO_CONFIG);
+  const dayInfoConfigRef = useRef(dayInfoConfig);
+  dayInfoConfigRef.current = dayInfoConfig;
+  const dayInfoGridRef = useRef(null);
   const [dayInfoPreviewOrientation, setDayInfoPreviewOrientation] = useState('landscape');
   const [dayInfoSelectedWidget, setDayInfoSelectedWidget] = useState('clock');
   
@@ -1884,10 +1899,128 @@ export default function TravelFrameApp() {
     return <CloudSun className={`${className} text-sky-400`} />;
   };
 
+  const adjustDayInfoWidgetRect = (widgetKey, isPortrait, patch) => {
+    const layoutKey = isPortrait ? 'portraitLayout' : 'landscapeLayout';
+    const cols = isPortrait ? 6 : 12;
+    const rows = isPortrait ? 12 : 6;
+    const otherKey = widgetKey === 'clock' ? 'weather' : 'clock';
+
+    setDayInfoConfig((prev) => {
+      const curLayout = prev[layoutKey] || DEFAULT_DAY_INFO_CONFIG[layoutKey];
+      const curRect = curLayout[widgetKey] || DEFAULT_DAY_INFO_CONFIG[layoutKey][widgetKey];
+      const otherRect = curLayout[otherKey] || DEFAULT_DAY_INFO_CONFIG[layoutKey][otherKey];
+
+      const nextW = Math.max(2, Math.min(cols, patch.w !== undefined ? patch.w : curRect.w));
+      const nextH = Math.max(2, Math.min(rows, patch.h !== undefined ? patch.h : curRect.h));
+      const nextX = Math.max(0, Math.min(cols - nextW, patch.x !== undefined ? patch.x : curRect.x));
+      const nextY = Math.max(0, Math.min(rows - nextH, patch.y !== undefined ? patch.y : curRect.y));
+
+      const candidate = { x: nextX, y: nextY, w: nextW, h: nextH };
+      const otherVisible = otherKey === 'clock'
+        ? (prev.showClock || prev.showDate || prev.showGreeting)
+        : prev.showWeather;
+
+      if (otherVisible && checkRectOverlap(candidate, otherRect)) {
+        return prev;
+      }
+
+      const next = {
+        ...prev,
+        [layoutKey]: {
+          ...curLayout,
+          [widgetKey]: candidate
+        }
+      };
+      syncWithServer({ settings: { dayInfoConfig: next } });
+      return next;
+    });
+  };
+
+  const startDayInfoDrag = (e, widgetKey, mode, isPortrait) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const gridEl = dayInfoGridRef.current;
+    if (!gridEl) return;
+
+    setDayInfoSelectedWidget(widgetKey);
+
+    const cols = isPortrait ? 6 : 12;
+    const rows = isPortrait ? 12 : 6;
+    const layoutKey = isPortrait ? 'portraitLayout' : 'landscapeLayout';
+    const otherKey = widgetKey === 'clock' ? 'weather' : 'clock';
+
+    const r = gridEl.getBoundingClientRect();
+    const cw = r.width / cols;
+    const ch = r.height / rows;
+    const sx = e.clientX;
+    const sy = e.clientY;
+
+    const initialCfg = dayInfoConfigRef.current;
+    const initialLayout = initialCfg[layoutKey] || DEFAULT_DAY_INFO_CONFIG[layoutKey];
+    const startRect = { ...(initialLayout[widgetKey] || DEFAULT_DAY_INFO_CONFIG[layoutKey][widgetKey]) };
+    const otherRect = { ...(initialLayout[otherKey] || DEFAULT_DAY_INFO_CONFIG[layoutKey][otherKey]) };
+    const otherVisible = otherKey === 'clock'
+      ? (initialCfg.showClock || initialCfg.showDate || initialCfg.showGreeting)
+      : initialCfg.showWeather;
+
+    let latestRect = { ...startRect };
+    let moved = false;
+
+    const onMove = (ev) => {
+      const dx = Math.round((ev.clientX - sx) / cw);
+      const dy = Math.round((ev.clientY - sy) / ch);
+
+      let nx = startRect.x;
+      let ny = startRect.y;
+      let nw = startRect.w;
+      let nh = startRect.h;
+
+      if (mode === 'move') {
+        nx = Math.max(0, Math.min(cols - nw, startRect.x + dx));
+        ny = Math.max(0, Math.min(rows - nh, startRect.y + dy));
+      } else {
+        nw = Math.max(2, Math.min(cols - startRect.x, startRect.w + dx));
+        nh = Math.max(2, Math.min(rows - startRect.y, startRect.h + dy));
+      }
+
+      const candidate = { x: nx, y: ny, w: nw, h: nh };
+      if (
+        (nx !== latestRect.x || ny !== latestRect.y || nw !== latestRect.w || nh !== latestRect.h) &&
+        (!otherVisible || !checkRectOverlap(candidate, otherRect))
+      ) {
+        latestRect = candidate;
+        moved = true;
+        setDayInfoConfig((prev) => ({
+          ...prev,
+          [layoutKey]: {
+            ...(prev[layoutKey] || DEFAULT_DAY_INFO_CONFIG[layoutKey]),
+            [widgetKey]: candidate
+          }
+        }));
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (moved) {
+        const current = dayInfoConfigRef.current;
+        syncWithServer({ settings: { dayInfoConfig: current } });
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
   const renderDayInfoPanel = ({ isPortrait = false, isPreview = false } = {}) => {
     const cfg = { ...DEFAULT_DAY_INFO_CONFIG, ...dayInfoConfig };
-    const clockPos = isPortrait ? (cfg.portraitClockPosition || 'top-center') : (cfg.clockPosition || 'top-left');
-    const weatherPos = isPortrait ? (cfg.portraitWeatherPosition || 'bottom-center') : (cfg.weatherPosition || 'top-right');
+    const cols = isPortrait ? 6 : 12;
+    const rows = isPortrait ? 12 : 6;
+    const layoutKey = isPortrait ? 'portraitLayout' : 'landscapeLayout';
+    const layout = cfg[layoutKey] || DEFAULT_DAY_INFO_CONFIG[layoutKey];
+    const clockRect = layout.clock || DEFAULT_DAY_INFO_CONFIG[layoutKey].clock;
+    const weatherRect = layout.weather || DEFAULT_DAY_INFO_CONFIG[layoutKey].weather;
 
     const themeBgClass =
       cfg.theme === 'oled-black'
@@ -1898,21 +2031,8 @@ export default function TravelFrameApp() {
             ? 'bg-gradient-to-br from-[#090a0c] via-[#14161b] to-[#0b0c0f]'
             : 'bg-gradient-to-br from-[#080c14] via-[#101827] to-[#1a130b]';
 
-    const clockTextScale = isPreview
-      ? (cfg.clockSize === 'xlarge' ? (isPortrait ? 'text-3xl' : 'text-4xl') : cfg.clockSize === 'medium' ? 'text-2xl' : 'text-3xl')
-      : (cfg.clockSize === 'xlarge'
-          ? (isPortrait ? 'text-6xl md:text-7xl' : 'text-7xl md:text-8xl')
-          : cfg.clockSize === 'medium'
-            ? (isPortrait ? 'text-4xl md:text-5xl' : 'text-5xl md:text-6xl')
-            : (isPortrait ? 'text-5xl md:text-6xl' : 'text-6xl md:text-7xl'));
-
-    const weatherTempScale = isPreview
-      ? (cfg.weatherSize === 'xlarge' ? 'text-3xl' : cfg.weatherSize === 'medium' ? 'text-xl' : 'text-2xl')
-      : (cfg.weatherSize === 'xlarge'
-          ? (isPortrait ? 'text-5xl md:text-6xl' : 'text-6xl md:text-7xl')
-          : cfg.weatherSize === 'medium'
-            ? (isPortrait ? 'text-3xl md:text-4xl' : 'text-4xl md:text-5xl')
-            : (isPortrait ? 'text-4xl md:text-5xl' : 'text-5xl md:text-6xl'));
+    const clockMult = cfg.clockSize === 'xlarge' ? 1.18 : cfg.clockSize === 'medium' ? 0.82 : 1.0;
+    const weatherMult = cfg.weatherSize === 'xlarge' ? 1.18 : cfg.weatherSize === 'medium' ? 0.82 : 1.0;
 
     const weatherInfo = getWeatherInfo(weatherData?.code);
     const formattedDate = currentTime.toLocaleDateString('pt-BR', {
@@ -1922,147 +2042,8 @@ export default function TravelFrameApp() {
       year: isPortrait ? undefined : 'numeric'
     });
 
-    const handleCellClick = (cellId) => {
-      if (!isPreview) return;
-      if (isPortrait) {
-        updateDayInfoConfig(dayInfoSelectedWidget === 'clock' ? { portraitClockPosition: cellId } : { portraitWeatherPosition: cellId });
-      } else {
-        updateDayInfoConfig(dayInfoSelectedWidget === 'clock' ? { clockPosition: cellId } : { weatherPosition: cellId });
-      }
-    };
-
-    const renderClockWidget = (alignClass) => {
-      if (!cfg.showClock && !cfg.showDate && !cfg.showGreeting) return null;
-      const isCentered = alignClass.includes('text-center');
-      const isRight = alignClass.includes('text-right');
-
-      return (
-        <div
-          onClick={(e) => {
-            if (isPreview) {
-              e.stopPropagation();
-              setDayInfoSelectedWidget('clock');
-            }
-          }}
-          className={`flex flex-col ${isCentered ? 'items-center' : isRight ? 'items-end' : 'items-start'} ${
-            isPreview
-              ? `p-2.5 rounded-xl border transition cursor-pointer ${
-                  dayInfoSelectedWidget === 'clock'
-                    ? 'border-sky-400 bg-sky-500/10 ring-1 ring-sky-400/50'
-                    : 'border-white/10 bg-black/30 hover:border-white/30'
-                }`
-              : 'p-2 md:p-3'
-          }`}
-        >
-          {cfg.showGreeting && (
-            <span className={`font-serif tracking-wide text-amber-300/90 ${isPreview ? 'text-xs mb-0.5' : 'text-lg md:text-2xl mb-1'}`}>
-              {getGreetingText(currentTime)}
-            </span>
-          )}
-          {cfg.showClock && (
-            <div className={`font-mono font-semibold tracking-tight text-white leading-none ${clockTextScale}`}>
-              {currentTime.toLocaleTimeString('pt-BR', {
-                hour: '2-digit',
-                minute: '2-digit',
-                second: cfg.showSeconds ? '2-digit' : undefined
-              })}
-            </div>
-          )}
-          {cfg.showDate && (
-            <div className={`text-neutral-300 capitalize font-sans mt-1.5 ${isPreview ? 'text-[10px]' : isPortrait ? 'text-base md:text-lg' : 'text-lg md:text-xl'}`}>
-              {formattedDate}
-            </div>
-          )}
-        </div>
-      );
-    };
-
-    const renderWeatherWidget = (alignClass) => {
-      if (!cfg.showWeather) return null;
-      const isCentered = alignClass.includes('text-center');
-      const isRight = alignClass.includes('text-right');
-
-      return (
-        <div
-          onClick={(e) => {
-            if (isPreview) {
-              e.stopPropagation();
-              setDayInfoSelectedWidget('weather');
-            }
-          }}
-          className={`flex flex-col ${isCentered ? 'items-center' : isRight ? 'items-end' : 'items-start'} ${
-            isPreview
-              ? `p-2.5 rounded-xl border transition cursor-pointer ${
-                  dayInfoSelectedWidget === 'weather'
-                    ? 'border-amber-400 bg-amber-500/10 ring-1 ring-amber-400/50'
-                    : 'border-white/10 bg-black/30 hover:border-white/30'
-                }`
-              : 'gallery-plaque rounded-2xl px-4 py-3 md:px-6 md:py-5'
-          }`}
-        >
-          {cfg.cityName?.trim() && (
-            <div className={`flex items-center gap-1 text-sky-300 font-medium mb-1 ${isPreview ? 'text-[10px]' : 'text-xs md:text-sm'}`}>
-              <MapPin className={isPreview ? 'w-2.5 h-2.5' : 'w-3.5 h-3.5'} />
-              <span>{cfg.cityName.trim()}</span>
-            </div>
-          )}
-
-          <div className={`flex items-center gap-3 ${isRight ? 'flex-row-reverse' : ''}`}>
-            {renderWeatherIconByCode(weatherData?.code, isPreview ? 'w-7 h-7' : isPortrait ? 'w-11 h-11 md:w-14 md:h-14' : 'w-12 h-12 md:w-16 md:h-16')}
-            <div className={`flex flex-col ${isRight ? 'items-end' : 'items-start'}`}>
-              <span className={`font-mono font-bold text-white leading-none ${weatherTempScale}`}>
-                {weatherData?.temp !== undefined ? `${weatherData.temp}°C` : '--°C'}
-              </span>
-              <span className={`text-neutral-300 font-medium mt-1 ${isPreview ? 'text-[10px]' : 'text-sm md:text-base'}`}>
-                {weatherInfo.label}
-              </span>
-            </div>
-          </div>
-
-          {cfg.showWeatherDetails && weatherData && (
-            <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-neutral-400 font-mono mt-2 ${isCentered ? 'justify-center' : isRight ? 'justify-end' : 'justify-start'} ${isPreview ? 'text-[9px]' : 'text-xs md:text-sm'}`}>
-              {weatherData.todayMin !== null && weatherData.todayMax !== null && (
-                <span>
-                  <span className="text-sky-300">{weatherData.todayMin}°</span> / <span className="text-amber-300">{weatherData.todayMax}°</span>
-                </span>
-              )}
-              {weatherData.rainChance !== null && (
-                <span className="flex items-center gap-1">
-                  <Droplets className={isPreview ? 'w-2.5 h-2.5 text-sky-400' : 'w-3.5 h-3.5 text-sky-400'} />
-                  {weatherData.rainChance}%
-                </span>
-              )}
-              {weatherData.humidity !== null && !isPreview && (
-                <span>Umid. {weatherData.humidity}%</span>
-              )}
-              {weatherData.windSpeed !== null && !isPreview && (
-                <span className="flex items-center gap-1">
-                  <Wind className="w-3.5 h-3.5 text-neutral-400" />
-                  {weatherData.windSpeed} km/h
-                </span>
-              )}
-            </div>
-          )}
-
-          {cfg.showForecast && weatherData?.forecast?.length > 0 && (
-            <div className={`grid grid-cols-3 gap-2 border-t border-white/10 w-full ${isPreview ? 'mt-2 pt-1.5 text-[8px]' : 'mt-3 pt-3 text-xs'}`}>
-              {weatherData.forecast.map((day) => {
-                const dayLabel = new Date(`${day.date}T12:00:00`).toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '');
-                return (
-                  <div key={day.date} className="flex flex-col items-center gap-0.5 text-center">
-                    <span className="uppercase text-neutral-400 font-semibold">{dayLabel}</span>
-                    {renderWeatherIconByCode(day.code, isPreview ? 'w-3.5 h-3.5' : 'w-5 h-5')}
-                    <span className="font-mono text-neutral-200">
-                      {day.min}°/{day.max}°
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      );
-    };
+    const showClockBlock = cfg.showClock || cfg.showDate || cfg.showGreeting;
+    const showWeatherBlock = cfg.showWeather;
 
     return (
       <div className={`relative w-full h-full ${themeBgClass} overflow-hidden select-none`}>
@@ -2072,24 +2053,225 @@ export default function TravelFrameApp() {
             <div className="absolute -bottom-24 -right-24 w-96 h-96 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
           </>
         )}
-        <div className={`relative z-10 w-full h-full grid grid-cols-3 grid-rows-3 ${isPreview ? 'p-3 gap-2' : isPortrait ? 'p-6 md:p-10 gap-4' : 'p-8 md:p-14 gap-6'}`}>
-          {DAY_INFO_POSITIONS.map((pos) => {
-            const hasClock = clockPos === pos.id && (cfg.showClock || cfg.showDate || cfg.showGreeting);
-            const hasWeather = weatherPos === pos.id && cfg.showWeather;
-            return (
+
+        <div className={`relative z-10 w-full h-full ${isPreview ? 'p-2.5' : isPortrait ? 'p-5 md:p-8' : 'p-6 md:p-10'}`}>
+          <div className="relative w-full h-full">
+            {/* Camada de quadradinhos pontilhados no modo Editor/Preview (estilo PhoneBox) */}
+            {isPreview && (
               <div
-                key={pos.id}
-                onClick={() => handleCellClick(pos.id)}
-                className={`flex flex-col gap-3 min-w-0 min-h-0 ${pos.alignClass} ${
-                  isPreview ? 'rounded-lg border border-dashed border-white/10 hover:border-white/30 hover:bg-white/[0.03] p-1 transition cursor-pointer' : ''
-                }`}
-                title={isPreview ? `Mover ${dayInfoSelectedWidget === 'clock' ? 'Relógio & Data' : 'Previsão do Tempo'} para ${pos.label}` : undefined}
+                className="absolute inset-0 grid gap-1 pointer-events-none"
+                style={{
+                  gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                  gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`
+                }}
               >
-                {hasClock && renderClockWidget(pos.alignClass)}
-                {hasWeather && renderWeatherWidget(pos.alignClass)}
+                {Array.from({ length: cols * rows }).map((_, idx) => (
+                  <div key={idx} className="rounded-[4px] border border-dashed border-white/[0.08] bg-white/[0.015]" />
+                ))}
               </div>
-            );
-          })}
+            )}
+
+            {/* Grade ativa dos blocos */}
+            <div
+              ref={isPreview ? dayInfoGridRef : undefined}
+              className="relative w-full h-full grid gap-1.5 md:gap-2 touch-none"
+              style={{
+                gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`
+              }}
+            >
+              {/* BLOCO 1: DATA & HORA */}
+              {showClockBlock && (
+                <div
+                  onPointerDown={isPreview ? (e) => startDayInfoDrag(e, 'clock', 'move', isPortrait) : undefined}
+                  style={{
+                    gridColumn: `${clockRect.x + 1} / span ${clockRect.w}`,
+                    gridRow: `${clockRect.y + 1} / span ${clockRect.h}`,
+                    containerType: 'size'
+                  }}
+                  className={`relative flex flex-col items-center justify-center text-center overflow-hidden rounded-2xl transition-colors ${
+                    isPreview
+                      ? `cursor-grab active:cursor-grabbing border-2 ${
+                          dayInfoSelectedWidget === 'clock'
+                            ? 'border-sky-400 bg-sky-500/10 shadow-[0_0_0_2px_rgba(56,189,248,0.25)] z-20'
+                            : 'border-white/15 bg-black/30 hover:border-white/35 z-10'
+                        }`
+                      : 'p-2'
+                  }`}
+                >
+                  {isPreview && (
+                    <span className="absolute top-1 left-1.5 text-[9px] font-mono text-sky-300/80 bg-black/60 px-1.5 py-0.5 rounded pointer-events-none">
+                      {clockRect.w}×{clockRect.h}
+                    </span>
+                  )}
+
+                  <div className="flex flex-col items-center justify-center w-full h-full px-2 pointer-events-none">
+                    {cfg.showGreeting && (
+                      <span
+                        className="font-serif tracking-wide text-amber-300/90 leading-tight truncate max-w-full"
+                        style={{ fontSize: `calc(clamp(9px, min(9cqw, 18cqh), 42px) * ${clockMult})` }}
+                      >
+                        {getGreetingText(currentTime)}
+                      </span>
+                    )}
+                    {cfg.showClock && (
+                      <div
+                        className="font-mono font-semibold tracking-tight text-white leading-none whitespace-nowrap"
+                        style={{
+                          fontSize: cfg.showSeconds
+                            ? `calc(clamp(12px, min(17cqw, 44cqh), 165px) * ${clockMult})`
+                            : `calc(clamp(14px, min(23cqw, 50cqh), 195px) * ${clockMult})`
+                        }}
+                      >
+                        {currentTime.toLocaleTimeString('pt-BR', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: cfg.showSeconds ? '2-digit' : undefined
+                        })}
+                      </div>
+                    )}
+                    {cfg.showDate && (
+                      <div
+                        className="text-neutral-300 capitalize font-sans mt-1 leading-snug max-w-full truncate"
+                        style={{ fontSize: `calc(clamp(8px, min(6cqw, 14cqh), 32px) * ${clockMult})` }}
+                      >
+                        {formattedDate}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Alça de redimensionar igual ao PhoneBox */}
+                  {isPreview && (
+                    <span
+                      onPointerDown={(e) => startDayInfoDrag(e, 'clock', 'resize', isPortrait)}
+                      title="Arraste para aumentar ou diminuir o tamanho"
+                      className="absolute right-0 bottom-0 w-4 h-4 cursor-nwse-resize rounded-br-xl opacity-85 hover:opacity-100"
+                      style={{ background: 'linear-gradient(135deg, transparent 45%, #38bdf8 45%)' }}
+                    />
+                  )}
+                </div>
+              )}
+
+              {/* BLOCO 2: PREVISÃO DO TEMPO */}
+              {showWeatherBlock && (
+                <div
+                  onPointerDown={isPreview ? (e) => startDayInfoDrag(e, 'weather', 'move', isPortrait) : undefined}
+                  style={{
+                    gridColumn: `${weatherRect.x + 1} / span ${weatherRect.w}`,
+                    gridRow: `${weatherRect.y + 1} / span ${weatherRect.h}`,
+                    containerType: 'size'
+                  }}
+                  className={`relative flex flex-col items-center justify-center text-center overflow-hidden rounded-2xl transition-colors ${
+                    isPreview
+                      ? `cursor-grab active:cursor-grabbing border-2 ${
+                          dayInfoSelectedWidget === 'weather'
+                            ? 'border-amber-400 bg-amber-500/10 shadow-[0_0_0_2px_rgba(251,191,36,0.25)] z-20'
+                            : 'border-white/15 bg-black/30 hover:border-white/35 z-10'
+                        }`
+                      : 'gallery-plaque'
+                  }`}
+                >
+                  {isPreview && (
+                    <span className="absolute top-1 left-1.5 text-[9px] font-mono text-amber-300/80 bg-black/60 px-1.5 py-0.5 rounded pointer-events-none">
+                      {weatherRect.w}×{weatherRect.h}
+                    </span>
+                  )}
+
+                  <div className="flex flex-col items-center justify-center w-full h-full px-3 py-2 pointer-events-none">
+                    {cfg.cityName?.trim() && (
+                      <div
+                        className="flex items-center gap-1 text-sky-300 font-medium mb-0.5 max-w-full truncate"
+                        style={{ fontSize: `calc(clamp(8px, min(5.5cqw, 10cqh), 24px) * ${weatherMult})` }}
+                      >
+                        <MapPin className="w-[1em] h-[1em] shrink-0" />
+                        <span className="truncate">{cfg.cityName.trim()}</span>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-center gap-3">
+                      <div style={{ width: `calc(clamp(18px, min(18cqw, 28cqh), 110px) * ${weatherMult})`, height: `calc(clamp(18px, min(18cqw, 28cqh), 110px) * ${weatherMult})` }}>
+                        {renderWeatherIconByCode(weatherData?.code, 'w-full h-full')}
+                      </div>
+                      <div className="flex flex-col items-start text-left">
+                        <span
+                          className="font-mono font-bold text-white leading-none"
+                          style={{ fontSize: `calc(clamp(14px, min(20cqw, 34cqh), 140px) * ${weatherMult})` }}
+                        >
+                          {weatherData?.temp !== undefined ? `${weatherData.temp}°C` : '--°C'}
+                        </span>
+                        <span
+                          className="text-neutral-300 font-medium leading-tight mt-0.5"
+                          style={{ fontSize: `calc(clamp(8px, min(6cqw, 11cqh), 28px) * ${weatherMult})` }}
+                        >
+                          {weatherInfo.label}
+                        </span>
+                      </div>
+                    </div>
+
+                    {cfg.showWeatherDetails && weatherData && (
+                      <div
+                        className="flex flex-wrap items-center justify-center gap-x-3 gap-y-0.5 text-neutral-300 font-mono mt-1.5"
+                        style={{ fontSize: `calc(clamp(8px, min(5cqw, 9cqh), 22px) * ${weatherMult})` }}
+                      >
+                        {weatherData.todayMin !== null && weatherData.todayMax !== null && (
+                          <span>
+                            <span className="text-sky-300">{weatherData.todayMin}°</span> / <span className="text-amber-300">{weatherData.todayMax}°</span>
+                          </span>
+                        )}
+                        {weatherData.rainChance !== null && (
+                          <span className="flex items-center gap-1">
+                            <Droplets className="w-[1em] h-[1em] text-sky-400" />
+                            {weatherData.rainChance}%
+                          </span>
+                        )}
+                        {weatherData.humidity !== null && !isPreview && (
+                          <span>Umid. {weatherData.humidity}%</span>
+                        )}
+                        {weatherData.windSpeed !== null && !isPreview && (
+                          <span className="flex items-center gap-1">
+                            <Wind className="w-[1em] h-[1em] text-neutral-400" />
+                            {weatherData.windSpeed} km/h
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {cfg.showForecast && weatherData?.forecast?.length > 0 && (
+                      <div
+                        className="grid grid-cols-3 gap-2 border-t border-white/10 w-full max-w-[90%] mt-2 pt-1.5"
+                        style={{ fontSize: `calc(clamp(7px, min(4.5cqw, 8cqh), 20px) * ${weatherMult})` }}
+                      >
+                        {weatherData.forecast.map((day) => {
+                          const dayLabel = new Date(`${day.date}T12:00:00`).toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '');
+                          return (
+                            <div key={day.date} className="flex flex-col items-center gap-0.5 text-center">
+                              <span className="uppercase text-neutral-400 font-semibold">{dayLabel}</span>
+                              <div style={{ width: '1.6em', height: '1.6em' }}>
+                                {renderWeatherIconByCode(day.code, 'w-full h-full')}
+                              </div>
+                              <span className="font-mono text-neutral-200">
+                                {day.min}°/{day.max}°
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Alça de redimensionar igual ao PhoneBox */}
+                  {isPreview && (
+                    <span
+                      onPointerDown={(e) => startDayInfoDrag(e, 'weather', 'resize', isPortrait)}
+                      title="Arraste para aumentar ou diminuir o tamanho"
+                      className="absolute right-0 bottom-0 w-4 h-4 cursor-nwse-resize rounded-br-xl opacity-85 hover:opacity-100"
+                      style={{ background: 'linear-gradient(135deg, transparent 45%, #fbbf24 45%)' }}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -3831,12 +4013,13 @@ export default function TravelFrameApp() {
         {/* 4B. ABA INFORMAÇÕES DO DIA (Data, Hora e Clima Matinal) */}
         {activeTab === 'day-info' && (() => {
           const isPortraitPreview = dayInfoPreviewOrientation === 'portrait';
-          const currentClockPos = isPortraitPreview
-            ? (dayInfoConfig.portraitClockPosition || 'top-center')
-            : (dayInfoConfig.clockPosition || 'top-left');
-          const currentWeatherPos = isPortraitPreview
-            ? (dayInfoConfig.portraitWeatherPosition || 'bottom-center')
-            : (dayInfoConfig.weatherPosition || 'top-right');
+          const layoutKey = isPortraitPreview ? 'portraitLayout' : 'landscapeLayout';
+          const gridCols = isPortraitPreview ? 6 : 12;
+          const gridRows = isPortraitPreview ? 12 : 6;
+          const activeLayout = dayInfoConfig[layoutKey] || DEFAULT_DAY_INFO_CONFIG[layoutKey];
+          const clockRect = activeLayout.clock || DEFAULT_DAY_INFO_CONFIG[layoutKey].clock;
+          const weatherRect = activeLayout.weather || DEFAULT_DAY_INFO_CONFIG[layoutKey].weather;
+          const selectedRect = dayInfoSelectedWidget === 'clock' ? clockRect : weatherRect;
 
           return (
             <div className="flex-1 overflow-y-auto p-4 md:p-8 bg-neutral-950">
@@ -3877,10 +4060,10 @@ export default function TravelFrameApp() {
                       <div>
                         <h3 className="text-sm font-bold text-white flex items-center gap-2">
                           <Monitor className="w-4 h-4 text-sky-400" />
-                          <span>Pré-visualização & Posição na Tela</span>
+                          <span>Editor de Quadrados ({gridCols}×{gridRows})</span>
                         </h3>
                         <p className="text-[11px] text-neutral-400 mt-0.5">
-                          Selecione um bloco abaixo e clique em qualquer quadrante do preview para mover.
+                          Arraste qualquer bloco para mover ou puxe o canto inferior direito (◣) para aumentar/diminuir.
                         </p>
                       </div>
 
@@ -3908,10 +4091,10 @@ export default function TravelFrameApp() {
                       </div>
                     </div>
 
-                    {/* Seletor de qual bloco está sendo movido */}
+                    {/* Seletor rápido de bloco + Ações */}
                     <div className="flex flex-wrap items-center justify-between gap-2 bg-neutral-950 p-2.5 rounded-xl border border-neutral-800">
                       <div className="flex items-center gap-2">
-                        <span className="text-[11px] text-neutral-400 font-semibold">Mover bloco:</span>
+                        <span className="text-[11px] text-neutral-400 font-semibold">Selecionado:</span>
                         <button
                           type="button"
                           onClick={() => setDayInfoSelectedWidget('clock')}
@@ -3942,26 +4125,6 @@ export default function TravelFrameApp() {
                         <button
                           type="button"
                           onClick={() => {
-                            if (isPortraitPreview) {
-                              updateDayInfoConfig({
-                                portraitClockPosition: dayInfoConfig.clockPosition,
-                                portraitWeatherPosition: dayInfoConfig.weatherPosition
-                              });
-                            } else {
-                              updateDayInfoConfig({
-                                clockPosition: dayInfoConfig.portraitClockPosition,
-                                weatherPosition: dayInfoConfig.portraitWeatherPosition
-                              });
-                            }
-                          }}
-                          className="text-neutral-400 hover:text-sky-400 transition underline"
-                        >
-                          {isPortraitPreview ? 'Copiar da Paisagem' : 'Copiar do Retrato'}
-                        </button>
-                        <span className="text-neutral-700">|</span>
-                        <button
-                          type="button"
-                          onClick={() => {
                             setDayInfoConfig(DEFAULT_DAY_INFO_CONFIG);
                             syncWithServer({ settings: { dayInfoConfig: DEFAULT_DAY_INFO_CONFIG } });
                           }}
@@ -3972,70 +4135,134 @@ export default function TravelFrameApp() {
                       </div>
                     </div>
 
-                    {/* Preview Visual Real */}
+                    {/* Preview Visual Real com Drag & Resize */}
                     <div className="flex items-center justify-center bg-neutral-950/80 rounded-2xl p-4 border border-neutral-800/80 min-h-[360px]">
                       <div
                         className={`w-full rounded-xl overflow-hidden border border-white/15 shadow-2xl transition-all duration-300 ${
-                          isPortraitPreview ? 'max-w-[260px] aspect-[9/16]' : 'aspect-video'
+                          isPortraitPreview ? 'max-w-[270px] aspect-[9/16]' : 'aspect-video'
                         }`}
                       >
                         {renderDayInfoPanel({ isPortrait: isPortraitPreview, isPreview: true })}
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-400 px-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-400 px-1 font-mono">
                       <span>
-                        Data & Hora ({isPortraitPreview ? 'Retrato' : 'Paisagem'}):{' '}
-                        <strong className="text-sky-300">
-                          {DAY_INFO_POSITIONS.find(p => p.id === currentClockPos)?.label}
-                        </strong>
+                        Data & Hora: <strong className="text-sky-300">{clockRect.w}×{clockRect.h}</strong> (col {clockRect.x + 1}, lin {clockRect.y + 1})
                       </span>
                       <span>
-                        Clima ({isPortraitPreview ? 'Retrato' : 'Paisagem'}):{' '}
-                        <strong className="text-amber-300">
-                          {DAY_INFO_POSITIONS.find(p => p.id === currentWeatherPos)?.label}
-                        </strong>
+                        Clima: <strong className="text-amber-300">{weatherRect.w}×{weatherRect.h}</strong> (col {weatherRect.x + 1}, lin {weatherRect.y + 1})
                       </span>
                     </div>
                   </div>
 
-                  {/* COLUNA DIREITA: OPÇÕES DE CONTEÚDO, TAMANHO E TEMA */}
+                  {/* COLUNA DIREITA: TAMANHO NOS QUADRADOS, CONTEÚDO E TEMA */}
                   <div className="lg:col-span-5 space-y-4">
-                    {/* Grade 3x3 direta para posicionamento preciso */}
+                    {/* Ajuste Fino de Quadrados (Igual ao PhoneBox) */}
                     <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3">
-                      <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-2">
-                        <LayoutGrid className="w-3.5 h-3.5 text-sky-400" />
-                        <span>Posição ({isPortraitPreview ? 'Modo Retrato' : 'Modo Paisagem'})</span>
-                      </h3>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {DAY_INFO_POSITIONS.map((pos) => {
-                          const hasClock = currentClockPos === pos.id;
-                          const hasWeather = currentWeatherPos === pos.id;
-                          return (
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-2">
+                          <LayoutGrid className="w-3.5 h-3.5 text-sky-400" />
+                          <span>
+                            Tamanho nos Quadrados ({dayInfoSelectedWidget === 'clock' ? 'Data & Hora' : 'Clima'})
+                          </span>
+                        </h3>
+                        <span className="text-[11px] font-mono text-neutral-400">
+                          {selectedRect.w}×{selectedRect.h}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-2.5 flex items-center justify-between">
+                          <span className="text-xs text-neutral-300">Largura</span>
+                          <div className="flex items-center gap-1.5">
                             <button
-                              key={pos.id}
                               type="button"
-                              onClick={() => {
-                                if (isPortraitPreview) {
-                                  updateDayInfoConfig(dayInfoSelectedWidget === 'clock' ? { portraitClockPosition: pos.id } : { portraitWeatherPosition: pos.id });
-                                } else {
-                                  updateDayInfoConfig(dayInfoSelectedWidget === 'clock' ? { clockPosition: pos.id } : { weatherPosition: pos.id });
-                                }
-                              }}
-                              className={`p-2 rounded-lg border text-[11px] font-medium transition flex flex-col items-center justify-center gap-1 min-h-[52px] ${
-                                (dayInfoSelectedWidget === 'clock' && hasClock) || (dayInfoSelectedWidget === 'weather' && hasWeather)
-                                  ? 'bg-sky-500/15 border-sky-500 text-white'
-                                  : 'bg-neutral-950 border-neutral-800 text-neutral-400 hover:border-neutral-700 hover:text-white'
-                              }`}
+                              onClick={() => adjustDayInfoWidgetRect(dayInfoSelectedWidget, isPortraitPreview, { w: selectedRect.w - 1 })}
+                              className="w-7 h-7 rounded-lg bg-neutral-900 border border-neutral-700 hover:border-sky-500 text-white text-sm font-bold flex items-center justify-center transition"
                             >
-                              <span>{pos.label}</span>
-                              <div className="flex items-center gap-1">
-                                {hasClock && <span className="w-2 h-2 rounded-full bg-sky-400" title="Data & Hora" />}
-                                {hasWeather && <span className="w-2 h-2 rounded-full bg-amber-400" title="Clima" />}
-                              </div>
+                              -
                             </button>
-                          );
-                        })}
+                            <span className="w-6 text-center font-mono text-xs text-white font-semibold">{selectedRect.w}</span>
+                            <button
+                              type="button"
+                              onClick={() => adjustDayInfoWidgetRect(dayInfoSelectedWidget, isPortraitPreview, { w: selectedRect.w + 1 })}
+                              className="w-7 h-7 rounded-lg bg-neutral-900 border border-neutral-700 hover:border-sky-500 text-white text-sm font-bold flex items-center justify-center transition"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-2.5 flex items-center justify-between">
+                          <span className="text-xs text-neutral-300">Altura</span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => adjustDayInfoWidgetRect(dayInfoSelectedWidget, isPortraitPreview, { h: selectedRect.h - 1 })}
+                              className="w-7 h-7 rounded-lg bg-neutral-900 border border-neutral-700 hover:border-sky-500 text-white text-sm font-bold flex items-center justify-center transition"
+                            >
+                              -
+                            </button>
+                            <span className="w-6 text-center font-mono text-xs text-white font-semibold">{selectedRect.h}</span>
+                            <button
+                              type="button"
+                              onClick={() => adjustDayInfoWidgetRect(dayInfoSelectedWidget, isPortraitPreview, { h: selectedRect.h + 1 })}
+                              className="w-7 h-7 rounded-lg bg-neutral-900 border border-neutral-700 hover:border-sky-500 text-white text-sm font-bold flex items-center justify-center transition"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isPortraitPreview) {
+                              updateDayInfoConfig({
+                                portraitLayout: {
+                                  clock: { x: 0, y: 0, w: 6, h: 5 },
+                                  weather: { x: 0, y: 5, w: 6, h: 7 }
+                                }
+                              });
+                            } else {
+                              updateDayInfoConfig({
+                                landscapeLayout: {
+                                  clock: { x: 0, y: 0, w: 6, h: 6 },
+                                  weather: { x: 6, y: 0, w: 6, h: 6 }
+                                }
+                              });
+                            }
+                          }}
+                          className="px-2.5 py-1 bg-neutral-950 border border-neutral-800 hover:border-sky-500 rounded-lg text-[11px] text-neutral-300 transition"
+                        >
+                          Tela Dividida 50/50
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isPortraitPreview) {
+                              updateDayInfoConfig({
+                                portraitLayout: {
+                                  clock: { x: 0, y: 1, w: 6, h: 4 },
+                                  weather: { x: 0, y: 6, w: 6, h: 5 }
+                                }
+                              });
+                            } else {
+                              updateDayInfoConfig({
+                                landscapeLayout: {
+                                  clock: { x: 0, y: 0, w: 12, h: 3 },
+                                  weather: { x: 0, y: 3, w: 12, h: 3 }
+                                }
+                              });
+                            }
+                          }}
+                          className="px-2.5 py-1 bg-neutral-950 border border-neutral-800 hover:border-sky-500 rounded-lg text-[11px] text-neutral-300 transition"
+                        >
+                          Empilhado (Topo/Base)
+                        </button>
                       </div>
                     </div>
 
