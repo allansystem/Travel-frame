@@ -26,18 +26,21 @@ const DEFAULT_DAY_INFO_CONFIG = {
   showGreeting: true,
   showWeather: true,
   showWeatherDetails: true,
+  showHourlyForecast: true,
   showForecast: true,
+  forecastDays: 5,
+  weatherLocation: null,
   clockPosition: 'top-left',
   weatherPosition: 'top-right',
   portraitClockPosition: 'top-center',
   portraitWeatherPosition: 'bottom-center',
   landscapeLayout: {
-    clock: { x: 0, y: 0, w: 6, h: 3 },
-    weather: { x: 6, y: 0, w: 6, h: 4 }
+    clock: { x: 0, y: 0, w: 6, h: 2 },
+    weather: { x: 0, y: 2, w: 12, h: 4 }
   },
   portraitLayout: {
-    clock: { x: 0, y: 0, w: 6, h: 4 },
-    weather: { x: 0, y: 4, w: 6, h: 5 }
+    clock: { x: 0, y: 0, w: 6, h: 3 },
+    weather: { x: 0, y: 3, w: 6, h: 9 }
   },
   clockSize: 'large',
   weatherSize: 'large',
@@ -204,6 +207,9 @@ export default function TravelFrameApp() {
   const dayInfoGridRef = useRef(null);
   const [dayInfoPreviewOrientation, setDayInfoPreviewOrientation] = useState('landscape');
   const [dayInfoSelectedWidget, setDayInfoSelectedWidget] = useState('clock');
+  const [locationSearchQuery, setLocationSearchQuery] = useState('');
+  const [locationSearchResults, setLocationSearchResults] = useState([]);
+  const [isSearchingLocation, setIsSearchingLocation] = useState(false);
   
   // Auto-ocultar cursor e controles no modo Quadro Digital
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -521,18 +527,42 @@ export default function TravelFrameApp() {
     };
   }, [activeTab]);
 
-  // 6. METEOROLOGIA AO VIVO (Open-Meteo)
+  // 6. METEOROLOGIA AO VIVO (Open-Meteo: Localidade Escolhida ou GPS)
+  const handleSearchWeatherLocation = async (queryText) => {
+    const q = (queryText ?? locationSearchQuery).trim();
+    if (q.length < 2) {
+      setLocationSearchResults([]);
+      return;
+    }
+    setIsSearchingLocation(true);
+    try {
+      const res = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=6&language=pt&format=json`);
+      if (res.ok) {
+        const data = await res.json();
+        setLocationSearchResults(Array.isArray(data.results) ? data.results : []);
+      }
+    } catch (err) {
+      console.warn('Erro ao buscar localidade:', err);
+    } finally {
+      setIsSearchingLocation(false);
+    }
+  };
+
   useEffect(() => {
-    let lastCoords = { lat: -23.55, lon: -46.63 };
-    const fetchWeather = async (lat = lastCoords.lat, lon = lastCoords.lon) => {
-      lastCoords = { lat, lon };
+    const customLoc = dayInfoConfig.weatherLocation;
+    let lastCoords = customLoc?.lat && customLoc?.lon
+      ? { lat: customLoc.lat, lon: customLoc.lon, name: customLoc.name }
+      : { lat: -23.55, lon: -46.63, name: '' };
+
+    const fetchWeather = async (lat = lastCoords.lat, lon = lastCoords.lon, locName = lastCoords.name) => {
+      lastCoords = { lat, lon, name: locName };
       try {
-        const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=4`);
+        const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=8`);
         if (res.ok) {
           const data = await res.json();
           if (data.current) {
             const daily = data.daily || {};
-            const forecast = (daily.time || []).slice(1, 4).map((dateStr, idx) => ({
+            const forecast = (daily.time || []).slice(1, 8).map((dateStr, idx) => ({
               date: dateStr,
               code: daily.weather_code?.[idx + 1],
               max: daily.temperature_2m_max?.[idx + 1] !== undefined ? Math.round(daily.temperature_2m_max[idx + 1]) : null,
@@ -540,7 +570,27 @@ export default function TravelFrameApp() {
               rainChance: daily.precipitation_probability_max?.[idx + 1] ?? null
             }));
 
+            // Próximas 6 horas a partir da hora atual
+            const nowMs = Date.now();
+            const hourlyRaw = data.hourly || {};
+            const hourly = [];
+            if (Array.isArray(hourlyRaw.time)) {
+              for (let i = 0; i < hourlyRaw.time.length && hourly.length < 6; i++) {
+                const tMs = new Date(hourlyRaw.time[i]).getTime();
+                if (tMs >= nowMs - 45 * 60 * 1000) {
+                  hourly.push({
+                    time: hourlyRaw.time[i],
+                    hourLabel: hourlyRaw.time[i].slice(11, 13),
+                    temp: hourlyRaw.temperature_2m?.[i] !== undefined ? Math.round(hourlyRaw.temperature_2m[i]) : null,
+                    code: hourlyRaw.weather_code?.[i],
+                    rainChance: hourlyRaw.precipitation_probability?.[i] ?? null
+                  });
+                }
+              }
+            }
+
             setWeatherData({
+              locationLabel: locName || '',
               temp: Math.round(data.current.temperature_2m),
               apparentTemp: data.current.apparent_temperature !== undefined ? Math.round(data.current.apparent_temperature) : null,
               humidity: data.current.relative_humidity_2m !== undefined ? Math.round(data.current.relative_humidity_2m) : null,
@@ -549,6 +599,7 @@ export default function TravelFrameApp() {
               todayMin: daily.temperature_2m_min?.[0] !== undefined ? Math.round(daily.temperature_2m_min[0]) : null,
               todayMax: daily.temperature_2m_max?.[0] !== undefined ? Math.round(daily.temperature_2m_max[0]) : null,
               rainChance: daily.precipitation_probability_max?.[0] ?? null,
+              hourly,
               forecast
             });
           }
@@ -556,18 +607,20 @@ export default function TravelFrameApp() {
       } catch (err) {}
     };
 
-    if (navigator.geolocation) {
+    if (customLoc?.lat && customLoc?.lon) {
+      fetchWeather(customLoc.lat, customLoc.lon, customLoc.name);
+    } else if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
-        (pos) => fetchWeather(pos.coords.latitude, pos.coords.longitude),
-        () => fetchWeather()
+        (pos) => fetchWeather(pos.coords.latitude, pos.coords.longitude, ''),
+        () => fetchWeather(-23.55, -46.63, 'São Paulo')
       );
     } else {
-      fetchWeather();
+      fetchWeather(-23.55, -46.63, 'São Paulo');
     }
 
     const weatherTimer = setInterval(() => fetchWeather(), 30 * 60 * 1000);
     return () => clearInterval(weatherTimer);
-  }, []);
+  }, [dayInfoConfig.weatherLocation?.lat, dayInfoConfig.weatherLocation?.lon, dayInfoConfig.weatherLocation?.name]);
   
   // 7. FUNÇÃO COPIAR UNIVERSAL
   const handleCopyUrl = (text, devId) => {
@@ -2152,124 +2205,177 @@ export default function TravelFrameApp() {
                 </div>
               )}
 
-              {/* BLOCO 2: PREVISÃO DO TEMPO */}
-              {showWeatherBlock && (
-                <div
-                  onPointerDown={isPreview ? (e) => startDayInfoDrag(e, 'weather', 'move', isPortrait) : undefined}
-                  style={{
-                    gridColumn: `${weatherRect.x + 1} / span ${weatherRect.w}`,
-                    gridRow: `${weatherRect.y + 1} / span ${weatherRect.h}`,
-                    containerType: 'size'
-                  }}
-                  className={`relative flex flex-col items-center justify-center text-center overflow-hidden rounded-2xl transition-colors ${
-                    isPreview
-                      ? `cursor-grab active:cursor-grabbing border-2 ${
-                          dayInfoSelectedWidget === 'weather'
-                            ? 'border-amber-400 bg-amber-500/10 shadow-[0_0_0_2px_rgba(251,191,36,0.25)] z-20'
-                            : 'border-white/15 bg-black/30 hover:border-white/35 z-10'
-                        }`
-                      : 'gallery-plaque'
-                  }`}
-                >
-                  {isPreview && (
-                    <span className="absolute top-1 left-1.5 text-[9px] font-mono text-amber-300/80 bg-black/60 px-1.5 py-0.5 rounded pointer-events-none">
-                      {weatherRect.w}×{weatherRect.h}
-                    </span>
-                  )}
+              {/* BLOCO 2: PREVISÃO DO TEMPO (Estilo Apple Weather) */}
+              {showWeatherBlock && (() => {
+                const daysLimit = Math.max(1, Math.min(7, Number(cfg.forecastDays) || 5));
+                const dailyForecast = (weatherData?.forecast || []).slice(0, daysLimit);
+                const weekMin = dailyForecast.length > 0 ? Math.min(...dailyForecast.map(d => d.min ?? 99)) : 15;
+                const weekMax = dailyForecast.length > 0 ? Math.max(...dailyForecast.map(d => d.max ?? -99)) : 35;
+                const tempSpan = Math.max(1, weekMax - weekMin);
 
-                  <div className="flex flex-col items-center justify-center w-full h-full px-3 py-2 pointer-events-none">
-                    {cfg.cityName?.trim() && (
-                      <div
-                        className="flex items-center gap-1 text-sky-300 font-medium mb-0.5 max-w-full truncate"
-                        style={{ fontSize: `calc(clamp(8px, min(5.5cqw, 10cqh), 24px) * ${weatherMult})` }}
-                      >
-                        <MapPin className="w-[1em] h-[1em] shrink-0" />
-                        <span className="truncate">{cfg.cityName.trim()}</span>
-                      </div>
+                const displayLocation = cfg.cityName?.trim()
+                  || cfg.weatherLocation?.name
+                  || weatherData?.locationLabel
+                  || 'Previsão Local';
+
+                const hasStormAlert = weatherData?.code >= 95 || weatherData?.hourly?.some(h => h.code >= 95);
+                const hasHeavyRainAlert = !hasStormAlert && (weatherData?.rainChance >= 80);
+
+                return (
+                  <div
+                    onPointerDown={isPreview ? (e) => startDayInfoDrag(e, 'weather', 'move', isPortrait) : undefined}
+                    style={{
+                      gridColumn: `${weatherRect.x + 1} / span ${weatherRect.w}`,
+                      gridRow: `${weatherRect.y + 1} / span ${weatherRect.h}`,
+                      containerType: 'size'
+                    }}
+                    className={`relative flex flex-col justify-between overflow-hidden rounded-2xl transition-colors ${
+                      isPreview
+                        ? `cursor-grab active:cursor-grabbing border-2 ${
+                            dayInfoSelectedWidget === 'weather'
+                              ? 'border-amber-400 bg-slate-800/45 shadow-[0_0_0_2px_rgba(251,191,36,0.25)] z-20'
+                              : 'border-white/15 bg-slate-900/50 hover:border-white/35 z-10'
+                          }`
+                        : 'bg-slate-800/40 backdrop-blur-2xl border border-white/15 shadow-2xl'
+                    }`}
+                  >
+                    {isPreview && (
+                      <span className="absolute top-1 right-1.5 text-[9px] font-mono text-amber-300/80 bg-black/60 px-1.5 py-0.5 rounded pointer-events-none z-30">
+                        {weatherRect.w}×{weatherRect.h}
+                      </span>
                     )}
 
-                    <div className="flex items-center justify-center gap-3">
-                      <div style={{ width: `calc(clamp(18px, min(18cqw, 28cqh), 110px) * ${weatherMult})`, height: `calc(clamp(18px, min(18cqw, 28cqh), 110px) * ${weatherMult})` }}>
-                        {renderWeatherIconByCode(weatherData?.code, 'w-full h-full')}
+                    <div
+                      className="flex flex-col justify-between w-full h-full pointer-events-none"
+                      style={{ padding: 'clamp(8px, min(3.5cqw, 4cqh), 28px)', gap: 'clamp(4px, 1.8cqh, 14px)' }}
+                    >
+                      {/* TOPO: CIDADE + TEMP (ESQ) | ÍCONE + CONDIÇÃO + MÁX/MÍN (DIR) */}
+                      <div className="flex items-start justify-between gap-2 w-full">
+                        <div className="flex flex-col items-start min-w-0">
+                          <div
+                            className="flex items-center gap-1 text-white font-semibold tracking-tight truncate max-w-full"
+                            style={{ fontSize: `calc(clamp(9px, min(4.8cqw, 7cqh), 28px) * ${weatherMult})` }}
+                          >
+                            <span className="truncate">{displayLocation}</span>
+                            <MapPin className="w-[0.85em] h-[0.85em] text-sky-300 shrink-0" />
+                          </div>
+                          <span
+                            className="font-sans font-light text-white leading-none tracking-tight mt-0.5"
+                            style={{ fontSize: `calc(clamp(16px, min(14cqw, 22cqh), 96px) * ${weatherMult})` }}
+                          >
+                            {weatherData?.temp !== undefined ? `${weatherData.temp}°` : '--°'}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-col items-end text-right shrink-0">
+                          <div style={{ width: `calc(clamp(14px, min(7.5cqw, 10cqh), 48px) * ${weatherMult})`, height: `calc(clamp(14px, min(7.5cqw, 10cqh), 48px) * ${weatherMult})` }}>
+                            {renderWeatherIconByCode(weatherData?.code, 'w-full h-full')}
+                          </div>
+                          <span
+                            className="text-white/95 font-medium leading-tight mt-0.5"
+                            style={{ fontSize: `calc(clamp(8px, min(4cqw, 5.5cqh), 22px) * ${weatherMult})` }}
+                          >
+                            {weatherInfo.label}
+                          </span>
+                          {weatherData?.todayMax !== null && weatherData?.todayMin !== null && (
+                            <span
+                              className="text-neutral-300 font-medium leading-tight"
+                              style={{ fontSize: `calc(clamp(7px, min(3.6cqw, 5cqh), 20px) * ${weatherMult})` }}
+                            >
+                              Máx {weatherData.todayMax}° Mín {weatherData.todayMin}°
+                            </span>
+                          )}
+                          {cfg.showWeatherDetails && weatherData && !isPreview && (
+                            <span
+                              className="text-neutral-400 font-mono leading-tight mt-0.5"
+                              style={{ fontSize: `calc(clamp(7px, min(2.8cqw, 4cqh), 15px) * ${weatherMult})` }}
+                            >
+                              {weatherData.rainChance !== null ? `💧${weatherData.rainChance}% ` : ''}
+                              {weatherData.humidity !== null ? `• Umid ${weatherData.humidity}% ` : ''}
+                              {weatherData.windSpeed !== null ? `• ${weatherData.windSpeed}km/h` : ''}
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex flex-col items-start text-left">
-                        <span
-                          className="font-mono font-bold text-white leading-none"
-                          style={{ fontSize: `calc(clamp(14px, min(20cqw, 34cqh), 140px) * ${weatherMult})` }}
+
+                      {/* ALERTA DE TEMPO SEVERO */}
+                      {(hasStormAlert || hasHeavyRainAlert) && (
+                        <div
+                          className="flex items-center gap-1.5 border-y border-white/15 py-1 text-amber-200 font-medium"
+                          style={{ fontSize: `calc(clamp(7px, min(3.6cqw, 4.8cqh), 18px) * ${weatherMult})` }}
                         >
-                          {weatherData?.temp !== undefined ? `${weatherData.temp}°C` : '--°C'}
-                        </span>
-                        <span
-                          className="text-neutral-300 font-medium leading-tight mt-0.5"
-                          style={{ fontSize: `calc(clamp(8px, min(6cqw, 11cqh), 28px) * ${weatherMult})` }}
-                        >
-                          {weatherInfo.label}
-                        </span>
-                      </div>
+                          <AlertTriangle className="w-[1em] h-[1em] text-amber-300 shrink-0" />
+                          <span>{hasStormAlert ? 'Tempestade prevista na região' : 'Alta probabilidade de chuva'}</span>
+                        </div>
+                      )}
+
+                      {/* PREVISÃO POR HORA */}
+                      {cfg.showHourlyForecast !== false && weatherData?.hourly?.length > 0 && (
+                        <div className="grid grid-cols-6 gap-1 border-b border-white/15 pb-1.5 w-full">
+                          {weatherData.hourly.map((hr, idx) => (
+                            <div
+                              key={hr.time || idx}
+                              className="flex flex-col items-center justify-center gap-0.5 text-center"
+                              style={{ fontSize: `calc(clamp(7px, min(3.4cqw, 4.8cqh), 18px) * ${weatherMult})` }}
+                            >
+                              <span className="text-neutral-300 font-mono">{hr.hourLabel}</span>
+                              <div style={{ width: '1.4em', height: '1.4em' }}>
+                                {renderWeatherIconByCode(hr.code, 'w-full h-full')}
+                              </div>
+                              <span className="text-white font-semibold font-mono">{hr.temp}°</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* PREVISÃO DE VÁRIOS DIAS COM BARRA DE GRADIENTE TÉRMICO */}
+                      {cfg.showForecast && dailyForecast.length > 0 && (
+                        <div className="flex flex-col justify-between flex-1 gap-1 min-h-0">
+                          {dailyForecast.map((day) => {
+                            const dayLabel = new Date(`${day.date}T12:00:00`)
+                              .toLocaleDateString('pt-BR', { weekday: 'short' });
+                            const dMin = day.min ?? weekMin;
+                            const dMax = day.max ?? weekMax;
+                            const leftPct = Math.max(0, Math.min(92, ((dMin - weekMin) / tempSpan) * 100));
+                            const widthPct = Math.max(8, Math.min(100 - leftPct, ((dMax - dMin) / tempSpan) * 100));
+
+                            return (
+                              <div
+                                key={day.date}
+                                className="grid grid-cols-[minmax(36px,18%)_auto_minmax(28px,12%)_1fr_minmax(28px,12%)] items-center gap-2 w-full"
+                                style={{ fontSize: `calc(clamp(7px, min(3.5cqw, 5cqh), 20px) * ${weatherMult})` }}
+                              >
+                                <span className="capitalize font-semibold text-white truncate">{dayLabel}</span>
+                                <div style={{ width: '1.35em', height: '1.35em' }}>
+                                  {renderWeatherIconByCode(day.code, 'w-full h-full')}
+                                </div>
+                                <span className="text-neutral-400 font-mono text-right">{day.min}°</span>
+                                <div className="relative h-1.5 md:h-2 rounded-full bg-white/10 overflow-hidden">
+                                  <div
+                                    className="absolute top-0 bottom-0 rounded-full bg-gradient-to-r from-amber-300 via-amber-400 to-orange-500"
+                                    style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                                  />
+                                </div>
+                                <span className="text-white font-semibold font-mono text-right">{day.max}°</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
 
-                    {cfg.showWeatherDetails && weatherData && (
-                      <div
-                        className="flex flex-wrap items-center justify-center gap-x-3 gap-y-0.5 text-neutral-300 font-mono mt-1.5"
-                        style={{ fontSize: `calc(clamp(8px, min(5cqw, 9cqh), 22px) * ${weatherMult})` }}
-                      >
-                        {weatherData.todayMin !== null && weatherData.todayMax !== null && (
-                          <span>
-                            <span className="text-sky-300">{weatherData.todayMin}°</span> / <span className="text-amber-300">{weatherData.todayMax}°</span>
-                          </span>
-                        )}
-                        {weatherData.rainChance !== null && (
-                          <span className="flex items-center gap-1">
-                            <Droplets className="w-[1em] h-[1em] text-sky-400" />
-                            {weatherData.rainChance}%
-                          </span>
-                        )}
-                        {weatherData.humidity !== null && !isPreview && (
-                          <span>Umid. {weatherData.humidity}%</span>
-                        )}
-                        {weatherData.windSpeed !== null && !isPreview && (
-                          <span className="flex items-center gap-1">
-                            <Wind className="w-[1em] h-[1em] text-neutral-400" />
-                            {weatherData.windSpeed} km/h
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    {cfg.showForecast && weatherData?.forecast?.length > 0 && (
-                      <div
-                        className="grid grid-cols-3 gap-2 border-t border-white/10 w-full max-w-[90%] mt-2 pt-1.5"
-                        style={{ fontSize: `calc(clamp(7px, min(4.5cqw, 8cqh), 20px) * ${weatherMult})` }}
-                      >
-                        {weatherData.forecast.map((day) => {
-                          const dayLabel = new Date(`${day.date}T12:00:00`).toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '');
-                          return (
-                            <div key={day.date} className="flex flex-col items-center gap-0.5 text-center">
-                              <span className="uppercase text-neutral-400 font-semibold">{dayLabel}</span>
-                              <div style={{ width: '1.6em', height: '1.6em' }}>
-                                {renderWeatherIconByCode(day.code, 'w-full h-full')}
-                              </div>
-                              <span className="font-mono text-neutral-200">
-                                {day.min}°/{day.max}°
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
+                    {/* Alça de redimensionar igual ao PhoneBox */}
+                    {isPreview && (
+                      <span
+                        onPointerDown={(e) => startDayInfoDrag(e, 'weather', 'resize', isPortrait)}
+                        title="Arraste para aumentar ou diminuir o tamanho"
+                        className="absolute right-0 bottom-0 w-4 h-4 cursor-nwse-resize rounded-br-xl opacity-85 hover:opacity-100"
+                        style={{ background: 'linear-gradient(135deg, transparent 45%, #fbbf24 45%)' }}
+                      />
                     )}
                   </div>
-
-                  {/* Alça de redimensionar igual ao PhoneBox */}
-                  {isPreview && (
-                    <span
-                      onPointerDown={(e) => startDayInfoDrag(e, 'weather', 'resize', isPortrait)}
-                      title="Arraste para aumentar ou diminuir o tamanho"
-                      className="absolute right-0 bottom-0 w-4 h-4 cursor-nwse-resize rounded-br-xl opacity-85 hover:opacity-100"
-                      style={{ background: 'linear-gradient(135deg, transparent 45%, #fbbf24 45%)' }}
-                    />
-                  )}
-                </div>
-              )}
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -4292,29 +4398,141 @@ export default function TravelFrameApp() {
                         </label>
                         <label className="flex items-center gap-2 cursor-pointer text-neutral-200">
                           <input type="checkbox" checked={dayInfoConfig.showWeatherDetails} onChange={(e) => updateDayInfoConfig({ showWeatherDetails: e.target.checked })} className="accent-amber-500 rounded" />
-                          <span>Mín/Máx & Chuva</span>
+                          <span>Umidade & Vento</span>
                         </label>
-                        <label className="flex items-center gap-2 cursor-pointer text-neutral-200 col-span-2">
+                        <label className="flex items-center gap-2 cursor-pointer text-neutral-200">
+                          <input type="checkbox" checked={dayInfoConfig.showHourlyForecast !== false} onChange={(e) => updateDayInfoConfig({ showHourlyForecast: e.target.checked })} className="accent-amber-500 rounded" />
+                          <span>Previsão por Hora</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer text-neutral-200">
                           <input type="checkbox" checked={dayInfoConfig.showForecast} onChange={(e) => updateDayInfoConfig({ showForecast: e.target.checked })} className="accent-amber-500 rounded" />
-                          <span>Previsão dos Próximos 3 Dias</span>
+                          <span>Previsão de Dias</span>
                         </label>
                       </div>
+
+                      {dayInfoConfig.showForecast && (
+                        <div className="pt-1 border-t border-neutral-800/80 flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-neutral-400">Quantidade de dias na previsão:</span>
+                          <select
+                            value={dayInfoConfig.forecastDays || 5}
+                            onChange={(e) => updateDayInfoConfig({ forecastDays: Number(e.target.value) })}
+                            className="bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-1 text-xs text-white"
+                          >
+                            <option value={3}>3 dias</option>
+                            <option value={4}>4 dias</option>
+                            <option value={5}>5 dias</option>
+                            <option value={6}>6 dias</option>
+                            <option value={7}>7 dias</option>
+                          </select>
+                        </div>
+                      )}
                     </div>
 
-                    {/* Aparência, Tamanhos e Cidade */}
+                    {/* Localidade da Previsão do Tempo */}
                     <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3">
-                      <h3 className="text-xs font-bold text-white uppercase tracking-wider">Aparência & Tamanhos</h3>
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-sky-400" />
+                          <span>Localidade da Previsão</span>
+                        </h3>
+                        {dayInfoConfig.weatherLocation && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateDayInfoConfig({ weatherLocation: null, cityName: '' });
+                              setLocationSearchResults([]);
+                              setLocationSearchQuery('');
+                            }}
+                            className="text-[10px] text-neutral-400 hover:text-sky-400 underline"
+                          >
+                            Usar GPS Automático
+                          </button>
+                        )}
+                      </div>
 
-                      <div>
-                        <label className="text-[11px] text-neutral-400 block mb-1">Nome do Local / Cidade (opcional):</label>
+                      <div className="text-[11px] text-neutral-300 bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2 flex items-center justify-between">
+                        <span>
+                          Atual:{' '}
+                          <strong className="text-sky-300">
+                            {dayInfoConfig.weatherLocation
+                              ? `${dayInfoConfig.weatherLocation.name}${dayInfoConfig.weatherLocation.admin1 ? `, ${dayInfoConfig.weatherLocation.admin1}` : ''}`
+                              : (weatherData?.locationLabel || 'Automático (GPS / Padrão)')}
+                          </strong>
+                        </span>
+                      </div>
+
+                      <div className="flex gap-2">
                         <input
                           type="text"
-                          placeholder="Ex: Casa, São Paulo, Quarto..."
+                          placeholder="Buscar cidade (ex: Taboão da Serra, Curitiba...)"
+                          value={locationSearchQuery}
+                          onChange={(e) => setLocationSearchQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleSearchWeatherLocation();
+                            }
+                          }}
+                          className="flex-1 bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSearchWeatherLocation()}
+                          disabled={isSearchingLocation}
+                          className="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold rounded-xl transition"
+                        >
+                          {isSearchingLocation ? '...' : 'Buscar'}
+                        </button>
+                      </div>
+
+                      {locationSearchResults.length > 0 && (
+                        <div className="space-y-1 max-h-40 overflow-y-auto bg-neutral-950 border border-neutral-800 rounded-xl p-1.5">
+                          {locationSearchResults.map((loc) => (
+                            <button
+                              key={`${loc.id}-${loc.latitude}-${loc.longitude}`}
+                              type="button"
+                              onClick={() => {
+                                updateDayInfoConfig({
+                                  weatherLocation: {
+                                    name: loc.name,
+                                    admin1: loc.admin1 || '',
+                                    country: loc.country || '',
+                                    lat: loc.latitude,
+                                    lon: loc.longitude
+                                  },
+                                  cityName: loc.name
+                                });
+                                setLocationSearchResults([]);
+                                setLocationSearchQuery('');
+                              }}
+                              className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-sky-500/15 text-xs text-neutral-200 flex items-center justify-between transition"
+                            >
+                              <span className="font-medium truncate">
+                                {loc.name}
+                                {loc.admin1 ? ` — ${loc.admin1}` : ''}
+                                {loc.country ? ` (${loc.country})` : ''}
+                              </span>
+                              <span className="text-[10px] text-sky-400 shrink-0 ml-2">Selecionar</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="text-[11px] text-neutral-400 block mb-1">Nome exibido no cartão (opcional):</label>
+                        <input
+                          type="text"
+                          placeholder="Ex: Taboão da Serra, Casa..."
                           value={dayInfoConfig.cityName || ''}
                           onChange={(e) => updateDayInfoConfig({ cityName: e.target.value })}
                           className="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-500"
                         />
                       </div>
+                    </div>
+
+                    {/* Aparência e Tamanhos */}
+                    <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3">
+                      <h3 className="text-xs font-bold text-white uppercase tracking-wider">Aparência & Tamanhos</h3>
 
                       <div className="grid grid-cols-2 gap-3">
                         <div>
