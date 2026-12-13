@@ -5,7 +5,8 @@ import {
   Upload, Image as ImageIcon, Video, Clock, MapPin, Cloud, 
   Moon, Sun, Trash2, Shuffle, Layers, Sparkles, ArrowLeft, Plus, 
   Camera, Key, CheckCircle2, AlertCircle, Folder, Monitor, Volume2, VolumeX, Eye, Edit3, Star, Calendar, Check, MoveRight, RotateCcw, RotateCw, Tv, RefreshCw, Film, Copy, Clock3, CalendarDays, Type, AlignLeft, AlertTriangle, CloudSun, SunMedium,
-  ChevronLeft, ChevronRight, X, HardDrive, ArrowUpDown, SlidersHorizontal, Download, ChevronUp, ChevronDown, GripVertical, Keyboard, HelpCircle
+  ChevronLeft, ChevronRight, X, HardDrive, ArrowUpDown, SlidersHorizontal, Download, ChevronUp, ChevronDown, GripVertical, Keyboard, HelpCircle,
+  Droplets, Wind, CloudRain, CloudLightning, CloudSnow, Sunrise, LayoutGrid
 } from 'lucide-react';
 
 const DAYS_OF_WEEK = [
@@ -17,6 +18,55 @@ const DAYS_OF_WEEK = [
   { id: 5, label: 'Sex', full: 'Sexta' },
   { id: 6, label: 'Sáb', full: 'Sábado' }
 ];
+
+const DEFAULT_DAY_INFO_CONFIG = {
+  showClock: true,
+  showDate: true,
+  showSeconds: false,
+  showGreeting: true,
+  showWeather: true,
+  showWeatherDetails: true,
+  showForecast: true,
+  clockPosition: 'top-left',
+  weatherPosition: 'top-right',
+  portraitClockPosition: 'top-center',
+  portraitWeatherPosition: 'bottom-center',
+  clockSize: 'large',
+  weatherSize: 'large',
+  theme: 'aurora-dawn',
+  cityName: ''
+};
+
+const DAY_INFO_POSITIONS = [
+  { id: 'top-left', label: 'Sup. Esq.', alignClass: 'items-start justify-start text-left' },
+  { id: 'top-center', label: 'Sup. Centro', alignClass: 'items-center justify-start text-center' },
+  { id: 'top-right', label: 'Sup. Dir.', alignClass: 'items-end justify-start text-right' },
+  { id: 'center-left', label: 'Centro Esq.', alignClass: 'items-start justify-center text-left' },
+  { id: 'center', label: 'Centro', alignClass: 'items-center justify-center text-center' },
+  { id: 'center-right', label: 'Centro Dir.', alignClass: 'items-end justify-center text-right' },
+  { id: 'bottom-left', label: 'Inf. Esq.', alignClass: 'items-start justify-end text-left' },
+  { id: 'bottom-center', label: 'Inf. Centro', alignClass: 'items-center justify-end text-center' },
+  { id: 'bottom-right', label: 'Inf. Dir.', alignClass: 'items-end justify-end text-right' }
+];
+
+const getWeatherInfo = (code) => {
+  if (code === undefined || code === null) return { label: 'Clima Atual', type: 'partly' };
+  if (code === 0) return { label: 'Céu Limpo', type: 'clear' };
+  if (code >= 1 && code <= 2) return { label: 'Parcialmente Nublado', type: 'partly' };
+  if (code === 3) return { label: 'Nublado', type: 'cloudy' };
+  if (code === 45 || code === 48) return { label: 'Neblina', type: 'cloudy' };
+  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return { label: 'Chuva', type: 'rain' };
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return { label: 'Neve / Frio Intenso', type: 'snow' };
+  if (code >= 95) return { label: 'Tempestade', type: 'storm' };
+  return { label: 'Variável', type: 'partly' };
+};
+
+const getGreetingText = (date) => {
+  const hour = date.getHours();
+  if (hour >= 5 && hour < 12) return 'Bom dia';
+  if (hour >= 12 && hour < 18) return 'Boa tarde';
+  return 'Boa noite';
+};
 
 const DEFAULT_ALBUMS = [
   {
@@ -134,6 +184,11 @@ export default function TravelFrameApp() {
   
   // Clima ao Vivo (Open-Meteo)
   const [weatherData, setWeatherData] = useState(null);
+
+  // Painel Informações do Dia (Configuração de Data, Hora e Clima)
+  const [dayInfoConfig, setDayInfoConfig] = useState(DEFAULT_DAY_INFO_CONFIG);
+  const [dayInfoPreviewOrientation, setDayInfoPreviewOrientation] = useState('landscape');
+  const [dayInfoSelectedWidget, setDayInfoSelectedWidget] = useState('clock');
   
   // Auto-ocultar cursor e controles no modo Quadro Digital
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -269,6 +324,9 @@ export default function TravelFrameApp() {
           if (data.settings.kenBurns !== undefined) setKenBurnsEffect(data.settings.kenBurns);
           if (data.settings.albumsSortBy) setAlbumSortBy(data.settings.albumsSortBy);
           if (data.settings.albumsSortOrder) setAlbumSortOrder(data.settings.albumsSortOrder);
+          if (data.settings.dayInfoConfig) {
+            setDayInfoConfig({ ...DEFAULT_DAY_INFO_CONFIG, ...data.settings.dayInfoConfig });
+          }
         }
       }
     } catch (e) {
@@ -293,6 +351,14 @@ export default function TravelFrameApp() {
       console.error('Falha ao sincronizar com backend:', err);
     }
   };
+
+  const updateDayInfoConfig = (patch) => {
+    setDayInfoConfig((prev) => {
+      const next = { ...prev, ...patch };
+      syncWithServer({ settings: { dayInfoConfig: next } });
+      return next;
+    });
+  };
   
   // 2. SINCRONIZAÇÃO AUTOMÁTICA DE ESTADO (Global: Telões, Kiosk e Painel)
   useEffect(() => {
@@ -312,8 +378,13 @@ export default function TravelFrameApp() {
               // Força o agendador a reavaliar as regras imediatamente sem precisar de F5
               activeRuleFingerprintRef.current = '';
             }
-            if (data.settings && data.settings.scheduleEnabled !== undefined) {
-              setScheduleEnabled(data.settings.scheduleEnabled);
+            if (data.settings) {
+              if (data.settings.scheduleEnabled !== undefined) {
+                setScheduleEnabled(data.settings.scheduleEnabled);
+              }
+              if (data.settings.dayInfoConfig) {
+                setDayInfoConfig({ ...DEFAULT_DAY_INFO_CONFIG, ...data.settings.dayInfoConfig });
+              }
             }
           }
         }
@@ -437,15 +508,33 @@ export default function TravelFrameApp() {
 
   // 6. METEOROLOGIA AO VIVO (Open-Meteo)
   useEffect(() => {
-    const fetchWeather = async (lat = -23.55, lon = -46.63) => {
+    let lastCoords = { lat: -23.55, lon: -46.63 };
+    const fetchWeather = async (lat = lastCoords.lat, lon = lastCoords.lon) => {
+      lastCoords = { lat, lon };
       try {
-        const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code&timezone=auto`);
+        const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=4`);
         if (res.ok) {
           const data = await res.json();
           if (data.current) {
+            const daily = data.daily || {};
+            const forecast = (daily.time || []).slice(1, 4).map((dateStr, idx) => ({
+              date: dateStr,
+              code: daily.weather_code?.[idx + 1],
+              max: daily.temperature_2m_max?.[idx + 1] !== undefined ? Math.round(daily.temperature_2m_max[idx + 1]) : null,
+              min: daily.temperature_2m_min?.[idx + 1] !== undefined ? Math.round(daily.temperature_2m_min[idx + 1]) : null,
+              rainChance: daily.precipitation_probability_max?.[idx + 1] ?? null
+            }));
+
             setWeatherData({
               temp: Math.round(data.current.temperature_2m),
-              code: data.current.weather_code
+              apparentTemp: data.current.apparent_temperature !== undefined ? Math.round(data.current.apparent_temperature) : null,
+              humidity: data.current.relative_humidity_2m !== undefined ? Math.round(data.current.relative_humidity_2m) : null,
+              windSpeed: data.current.wind_speed_10m !== undefined ? Math.round(data.current.wind_speed_10m) : null,
+              code: data.current.weather_code,
+              todayMin: daily.temperature_2m_min?.[0] !== undefined ? Math.round(daily.temperature_2m_min[0]) : null,
+              todayMax: daily.temperature_2m_max?.[0] !== undefined ? Math.round(daily.temperature_2m_max[0]) : null,
+              rainChance: daily.precipitation_probability_max?.[0] ?? null,
+              forecast
             });
           }
         }
@@ -461,7 +550,7 @@ export default function TravelFrameApp() {
       fetchWeather();
     }
 
-    const weatherTimer = setInterval(fetchWeather, 30 * 60 * 1000);
+    const weatherTimer = setInterval(() => fetchWeather(), 30 * 60 * 1000);
     return () => clearInterval(weatherTimer);
   }, []);
   
@@ -666,7 +755,12 @@ export default function TravelFrameApp() {
 
     const cleanTargetDev = cleanDeviceId(editSchedDeviceId);
     const isSleepAction = targetAlbum === 'SLEEP';
-    const albumName = isSleepAction ? 'Modo Dormir' : (albums.find(a => a.id === targetAlbum)?.name || 'Álbum');
+    const isDayInfoAction = targetAlbum === 'DAY_INFO';
+    const albumName = isSleepAction
+      ? 'Modo Dormir'
+      : isDayInfoAction
+        ? 'Informações do Dia'
+        : (albums.find(a => a.id === targetAlbum)?.name || 'Álbum');
 
     // 1. BLOQUEIO DE DUPLICATA EXATA EM OUTROS AGENDAMENTOS
     const otherSchedules = albumSchedules.filter(s => s.id !== editingScheduleId);
@@ -736,7 +830,12 @@ export default function TravelFrameApp() {
     
     const cleanTargetDev = cleanDeviceId(newSchedDeviceId);
     const isSleepAction = targetAlbum === 'SLEEP';
-    const albumName = isSleepAction ? 'Modo Dormir' : (albums.find(a => a.id === targetAlbum)?.name || 'Álbum');
+    const isDayInfoAction = targetAlbum === 'DAY_INFO';
+    const albumName = isSleepAction
+      ? 'Modo Dormir'
+      : isDayInfoAction
+        ? 'Informações do Dia'
+        : (albums.find(a => a.id === targetAlbum)?.name || 'Álbum');
 
     // 1. BLOQUEIO DE AGENDAMENTO EXATAMENTE IGUAL (DUPLICADO)
     const isExactDuplicate = albumSchedules.some(s => {
@@ -1312,6 +1411,10 @@ export default function TravelFrameApp() {
   // Detecção de foto vertical por proporção de aspecto
   const [isVerticalPhoto, setIsVerticalPhoto] = useState(false);
   useEffect(() => {
+    if (selectedAlbumId === 'DAY_INFO') {
+      setIsVerticalPhoto(false);
+      return;
+    }
     const target = currentSlideMedia || currentMedia;
     if (!target || target.type === 'video') {
       setIsVerticalPhoto(false);
@@ -1322,7 +1425,7 @@ export default function TravelFrameApp() {
     img.onload = () => {
       setIsVerticalPhoto(img.naturalHeight > img.naturalWidth);
     };
-  }, [currentSlideMedia?.id, currentMedia?.id]);
+  }, [selectedAlbumId, currentSlideMedia?.id, currentMedia?.id]);
 
   // CÁLCULO DA ROTAÇÃO EFETIVA DO CANVAS (Foto + Relógio + Clima + Legenda + Controles)
   const effectiveRotation = useMemo(() => {
@@ -1769,6 +1872,228 @@ export default function TravelFrameApp() {
   
   const isGoogleConnected = Boolean(googleAccessToken || googleUserEmail);
   const isCanvasRotated = effectiveRotation !== 0;
+
+  const renderWeatherIconByCode = (code, className = 'w-8 h-8') => {
+    const info = getWeatherInfo(code);
+    if (info.type === 'clear') return <Sun className={`${className} text-amber-400`} />;
+    if (info.type === 'partly') return <CloudSun className={`${className} text-amber-300`} />;
+    if (info.type === 'cloudy') return <Cloud className={`${className} text-neutral-300`} />;
+    if (info.type === 'rain') return <CloudRain className={`${className} text-sky-400`} />;
+    if (info.type === 'snow') return <CloudSnow className={`${className} text-cyan-200`} />;
+    if (info.type === 'storm') return <CloudLightning className={`${className} text-violet-400`} />;
+    return <CloudSun className={`${className} text-sky-400`} />;
+  };
+
+  const renderDayInfoPanel = ({ isPortrait = false, isPreview = false } = {}) => {
+    const cfg = { ...DEFAULT_DAY_INFO_CONFIG, ...dayInfoConfig };
+    const clockPos = isPortrait ? (cfg.portraitClockPosition || 'top-center') : (cfg.clockPosition || 'top-left');
+    const weatherPos = isPortrait ? (cfg.portraitWeatherPosition || 'bottom-center') : (cfg.weatherPosition || 'top-right');
+
+    const themeBgClass =
+      cfg.theme === 'oled-black'
+        ? 'bg-black'
+        : cfg.theme === 'midnight-slate'
+          ? 'bg-gradient-to-br from-[#070b14] via-[#0d1526] to-[#080c16]'
+          : cfg.theme === 'warm-gallery'
+            ? 'bg-gradient-to-br from-[#090a0c] via-[#14161b] to-[#0b0c0f]'
+            : 'bg-gradient-to-br from-[#080c14] via-[#101827] to-[#1a130b]';
+
+    const clockTextScale = isPreview
+      ? (cfg.clockSize === 'xlarge' ? (isPortrait ? 'text-3xl' : 'text-4xl') : cfg.clockSize === 'medium' ? 'text-2xl' : 'text-3xl')
+      : (cfg.clockSize === 'xlarge'
+          ? (isPortrait ? 'text-6xl md:text-7xl' : 'text-7xl md:text-8xl')
+          : cfg.clockSize === 'medium'
+            ? (isPortrait ? 'text-4xl md:text-5xl' : 'text-5xl md:text-6xl')
+            : (isPortrait ? 'text-5xl md:text-6xl' : 'text-6xl md:text-7xl'));
+
+    const weatherTempScale = isPreview
+      ? (cfg.weatherSize === 'xlarge' ? 'text-3xl' : cfg.weatherSize === 'medium' ? 'text-xl' : 'text-2xl')
+      : (cfg.weatherSize === 'xlarge'
+          ? (isPortrait ? 'text-5xl md:text-6xl' : 'text-6xl md:text-7xl')
+          : cfg.weatherSize === 'medium'
+            ? (isPortrait ? 'text-3xl md:text-4xl' : 'text-4xl md:text-5xl')
+            : (isPortrait ? 'text-4xl md:text-5xl' : 'text-5xl md:text-6xl'));
+
+    const weatherInfo = getWeatherInfo(weatherData?.code);
+    const formattedDate = currentTime.toLocaleDateString('pt-BR', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: isPortrait ? undefined : 'numeric'
+    });
+
+    const handleCellClick = (cellId) => {
+      if (!isPreview) return;
+      if (isPortrait) {
+        updateDayInfoConfig(dayInfoSelectedWidget === 'clock' ? { portraitClockPosition: cellId } : { portraitWeatherPosition: cellId });
+      } else {
+        updateDayInfoConfig(dayInfoSelectedWidget === 'clock' ? { clockPosition: cellId } : { weatherPosition: cellId });
+      }
+    };
+
+    const renderClockWidget = (alignClass) => {
+      if (!cfg.showClock && !cfg.showDate && !cfg.showGreeting) return null;
+      const isCentered = alignClass.includes('text-center');
+      const isRight = alignClass.includes('text-right');
+
+      return (
+        <div
+          onClick={(e) => {
+            if (isPreview) {
+              e.stopPropagation();
+              setDayInfoSelectedWidget('clock');
+            }
+          }}
+          className={`flex flex-col ${isCentered ? 'items-center' : isRight ? 'items-end' : 'items-start'} ${
+            isPreview
+              ? `p-2.5 rounded-xl border transition cursor-pointer ${
+                  dayInfoSelectedWidget === 'clock'
+                    ? 'border-sky-400 bg-sky-500/10 ring-1 ring-sky-400/50'
+                    : 'border-white/10 bg-black/30 hover:border-white/30'
+                }`
+              : 'p-2 md:p-3'
+          }`}
+        >
+          {cfg.showGreeting && (
+            <span className={`font-serif tracking-wide text-amber-300/90 ${isPreview ? 'text-xs mb-0.5' : 'text-lg md:text-2xl mb-1'}`}>
+              {getGreetingText(currentTime)}
+            </span>
+          )}
+          {cfg.showClock && (
+            <div className={`font-mono font-semibold tracking-tight text-white leading-none ${clockTextScale}`}>
+              {currentTime.toLocaleTimeString('pt-BR', {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: cfg.showSeconds ? '2-digit' : undefined
+              })}
+            </div>
+          )}
+          {cfg.showDate && (
+            <div className={`text-neutral-300 capitalize font-sans mt-1.5 ${isPreview ? 'text-[10px]' : isPortrait ? 'text-base md:text-lg' : 'text-lg md:text-xl'}`}>
+              {formattedDate}
+            </div>
+          )}
+        </div>
+      );
+    };
+
+    const renderWeatherWidget = (alignClass) => {
+      if (!cfg.showWeather) return null;
+      const isCentered = alignClass.includes('text-center');
+      const isRight = alignClass.includes('text-right');
+
+      return (
+        <div
+          onClick={(e) => {
+            if (isPreview) {
+              e.stopPropagation();
+              setDayInfoSelectedWidget('weather');
+            }
+          }}
+          className={`flex flex-col ${isCentered ? 'items-center' : isRight ? 'items-end' : 'items-start'} ${
+            isPreview
+              ? `p-2.5 rounded-xl border transition cursor-pointer ${
+                  dayInfoSelectedWidget === 'weather'
+                    ? 'border-amber-400 bg-amber-500/10 ring-1 ring-amber-400/50'
+                    : 'border-white/10 bg-black/30 hover:border-white/30'
+                }`
+              : 'gallery-plaque rounded-2xl px-4 py-3 md:px-6 md:py-5'
+          }`}
+        >
+          {cfg.cityName?.trim() && (
+            <div className={`flex items-center gap-1 text-sky-300 font-medium mb-1 ${isPreview ? 'text-[10px]' : 'text-xs md:text-sm'}`}>
+              <MapPin className={isPreview ? 'w-2.5 h-2.5' : 'w-3.5 h-3.5'} />
+              <span>{cfg.cityName.trim()}</span>
+            </div>
+          )}
+
+          <div className={`flex items-center gap-3 ${isRight ? 'flex-row-reverse' : ''}`}>
+            {renderWeatherIconByCode(weatherData?.code, isPreview ? 'w-7 h-7' : isPortrait ? 'w-11 h-11 md:w-14 md:h-14' : 'w-12 h-12 md:w-16 md:h-16')}
+            <div className={`flex flex-col ${isRight ? 'items-end' : 'items-start'}`}>
+              <span className={`font-mono font-bold text-white leading-none ${weatherTempScale}`}>
+                {weatherData?.temp !== undefined ? `${weatherData.temp}°C` : '--°C'}
+              </span>
+              <span className={`text-neutral-300 font-medium mt-1 ${isPreview ? 'text-[10px]' : 'text-sm md:text-base'}`}>
+                {weatherInfo.label}
+              </span>
+            </div>
+          </div>
+
+          {cfg.showWeatherDetails && weatherData && (
+            <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-neutral-400 font-mono mt-2 ${isCentered ? 'justify-center' : isRight ? 'justify-end' : 'justify-start'} ${isPreview ? 'text-[9px]' : 'text-xs md:text-sm'}`}>
+              {weatherData.todayMin !== null && weatherData.todayMax !== null && (
+                <span>
+                  <span className="text-sky-300">{weatherData.todayMin}°</span> / <span className="text-amber-300">{weatherData.todayMax}°</span>
+                </span>
+              )}
+              {weatherData.rainChance !== null && (
+                <span className="flex items-center gap-1">
+                  <Droplets className={isPreview ? 'w-2.5 h-2.5 text-sky-400' : 'w-3.5 h-3.5 text-sky-400'} />
+                  {weatherData.rainChance}%
+                </span>
+              )}
+              {weatherData.humidity !== null && !isPreview && (
+                <span>Umid. {weatherData.humidity}%</span>
+              )}
+              {weatherData.windSpeed !== null && !isPreview && (
+                <span className="flex items-center gap-1">
+                  <Wind className="w-3.5 h-3.5 text-neutral-400" />
+                  {weatherData.windSpeed} km/h
+                </span>
+              )}
+            </div>
+          )}
+
+          {cfg.showForecast && weatherData?.forecast?.length > 0 && (
+            <div className={`grid grid-cols-3 gap-2 border-t border-white/10 w-full ${isPreview ? 'mt-2 pt-1.5 text-[8px]' : 'mt-3 pt-3 text-xs'}`}>
+              {weatherData.forecast.map((day) => {
+                const dayLabel = new Date(`${day.date}T12:00:00`).toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '');
+                return (
+                  <div key={day.date} className="flex flex-col items-center gap-0.5 text-center">
+                    <span className="uppercase text-neutral-400 font-semibold">{dayLabel}</span>
+                    {renderWeatherIconByCode(day.code, isPreview ? 'w-3.5 h-3.5' : 'w-5 h-5')}
+                    <span className="font-mono text-neutral-200">
+                      {day.min}°/{day.max}°
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      );
+    };
+
+    return (
+      <div className={`relative w-full h-full ${themeBgClass} overflow-hidden select-none`}>
+        {cfg.theme === 'aurora-dawn' && (
+          <>
+            <div className="absolute -top-24 -left-24 w-96 h-96 bg-sky-500/10 rounded-full blur-3xl pointer-events-none" />
+            <div className="absolute -bottom-24 -right-24 w-96 h-96 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
+          </>
+        )}
+        <div className={`relative z-10 w-full h-full grid grid-cols-3 grid-rows-3 ${isPreview ? 'p-3 gap-2' : isPortrait ? 'p-6 md:p-10 gap-4' : 'p-8 md:p-14 gap-6'}`}>
+          {DAY_INFO_POSITIONS.map((pos) => {
+            const hasClock = clockPos === pos.id && (cfg.showClock || cfg.showDate || cfg.showGreeting);
+            const hasWeather = weatherPos === pos.id && cfg.showWeather;
+            return (
+              <div
+                key={pos.id}
+                onClick={() => handleCellClick(pos.id)}
+                className={`flex flex-col gap-3 min-w-0 min-h-0 ${pos.alignClass} ${
+                  isPreview ? 'rounded-lg border border-dashed border-white/10 hover:border-white/30 hover:bg-white/[0.03] p-1 transition cursor-pointer' : ''
+                }`}
+                title={isPreview ? `Mover ${dayInfoSelectedWidget === 'clock' ? 'Relógio & Data' : 'Previsão do Tempo'} para ${pos.label}` : undefined}
+              >
+                {hasClock && renderClockWidget(pos.alignClass)}
+                {hasWeather && renderWeatherWidget(pos.alignClass)}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
   
   return (
     <div className="flex flex-col md:flex-row h-screen w-full bg-gallery-bg text-neutral-100 font-sans overflow-hidden select-none">
@@ -1809,6 +2134,16 @@ export default function TravelFrameApp() {
               >
                 <Layers className="w-4 h-4 text-indigo-400" />
                 <span>Álbuns & Galeria</span>
+              </button>
+
+              <button
+                onClick={() => { setActiveTab('day-info'); setViewingAlbumId(null); }}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all ${
+                  activeTab === 'day-info' ? 'bg-white/10 text-white border border-white/10 shadow-sm' : 'text-neutral-400 hover:text-white hover:bg-white/[0.04]'
+                }`}
+              >
+                <Sunrise className="w-4 h-4 text-amber-300" />
+                <span>Informações do Dia</span>
               </button>
               
               <button
@@ -1932,7 +2267,55 @@ export default function TravelFrameApp() {
               </div>
             )}
             
-            {currentMedia ? (
+            {selectedAlbumId === 'DAY_INFO' ? (
+              <div 
+                className={`overflow-hidden bg-black flex items-center justify-center transition-all duration-500 origin-center ${
+                  isCanvasRotated
+                    ? `absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[100vh] h-[100vw] ${
+                        effectiveRotation === -90 ? '-rotate-90' : 'rotate-90'
+                      }`
+                    : 'relative w-full h-full'
+                }`}
+              >
+                {renderDayInfoPanel({
+                  isPortrait: isCanvasRotated || (typeof window !== 'undefined' && window.innerHeight > window.innerWidth),
+                  isPreview: false
+                })}
+
+                {/* Controles discretos no modo Informações do Dia */}
+                <div className={`absolute inset-x-0 bottom-5 z-40 flex items-center justify-center transition-all duration-500 ${
+                  controlsVisible ? 'opacity-90 hover:opacity-100 translate-y-0' : 'opacity-0 pointer-events-none translate-y-3'
+                }`}>
+                  <div className="flex items-center gap-2 bg-neutral-900/85 backdrop-blur-lg px-4 py-2 rounded-full border border-neutral-700 shadow-2xl">
+                    {!isKioskDisplayMode && (
+                      <button
+                        onClick={() => setActiveTab('day-info')}
+                        className="px-3 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 rounded-full text-xs font-medium flex items-center gap-1.5 transition"
+                        title="Configurar Informações do Dia"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5" />
+                        <span>Configurar</span>
+                      </button>
+                    )}
+                    <button 
+                      onClick={cycleRotationMode} 
+                      className={`p-2 hover:bg-neutral-800 rounded-full transition flex items-center gap-1 ${
+                        isCanvasRotated ? 'text-sky-400 bg-sky-500/20' : 'text-neutral-300'
+                      }`} 
+                      title={`Rotação de Tela (Atual: ${effectiveRotation !== 0 ? `${effectiveRotation}°` : 'Normal'})`}
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      <span className="text-[10px] font-mono font-bold pr-0.5">
+                        {effectiveRotation !== 0 ? `${effectiveRotation}°` : 'AUTO'}
+                      </span>
+                    </button>
+                    <button onClick={toggleFullscreen} className="p-2 hover:bg-neutral-800 text-white rounded-full transition" title="Ecrã Inteiro (F)">
+                      {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : currentMedia ? (
               /* CANVAS PRINCIPAL: QUANDO ROTACIONADO, O CONTAINER INTEIRO (FOTO + SOBREPOSIÇÕES) GIRA JUNTO */
               <div 
                 className={`overflow-hidden bg-black flex items-center justify-center transition-all duration-500 origin-center ${
@@ -2277,6 +2660,7 @@ export default function TravelFrameApp() {
                           className="w-full bg-neutral-900 border border-neutral-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-sky-500"
                         >
                           <option value="SLEEP">🌙 Modo Dormir (Apagar Tela e Economizar Energia)</option>
+                          <option value="DAY_INFO">☀️ Informações do Dia (Data, Hora e Previsão do Tempo)</option>
                           {albums.map((alb) => (
                             <option key={alb.id} value={alb.id}>🖼️ Exibir Álbum: {alb.name}</option>
                           ))}
@@ -2366,8 +2750,15 @@ export default function TravelFrameApp() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 pt-1 text-[11px] text-neutral-400">
+                    <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-neutral-400">
                       <span>Presets rápidos:</span>
+                      <button
+                        type="button"
+                        onClick={() => { setNewSchedStart('06:00'); setNewSchedEnd('08:30'); setNewSchedAlbumId('DAY_INFO'); }}
+                        className="px-2 py-0.5 bg-neutral-900 border border-neutral-800 hover:border-amber-500 rounded text-amber-300 text-[10px]"
+                      >
+                        🌅 Manhã / Acordar (06:00 - 08:30)
+                      </button>
                       <button
                         type="button"
                         onClick={() => { setNewSchedStart('22:00'); setNewSchedEnd('07:00'); setNewSchedAlbumId('SLEEP'); }}
@@ -2419,6 +2810,7 @@ export default function TravelFrameApp() {
                   ) : (
                     albumSchedules.map((sched, idx) => {
                       const isSleep = sched.albumId === 'SLEEP';
+                      const isDayInfo = sched.albumId === 'DAY_INFO';
                       const albumObj = albums.find(a => a.id === sched.albumId);
                       const isCurrentlyActiveRule = activeRuleIdRef.current === sched.id;
                       const isFirst = idx === 0;
@@ -2463,6 +2855,7 @@ export default function TravelFrameApp() {
                                   className="w-full bg-neutral-950 border border-neutral-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-sky-500"
                                 >
                                   <option value="SLEEP">🌙 Modo Dormir (Apagar Tela e Economizar Energia)</option>
+                                  <option value="DAY_INFO">☀️ Informações do Dia (Data, Hora e Previsão do Tempo)</option>
                                   {albums.map((alb) => (
                                     <option key={alb.id} value={alb.id}>🖼️ Exibir Álbum: {alb.name}</option>
                                   ))}
@@ -2552,8 +2945,15 @@ export default function TravelFrameApp() {
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-2 pt-1 text-[11px] text-neutral-400">
+                            <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-neutral-400">
                               <span>Presets rápidos:</span>
+                              <button
+                                type="button"
+                                onClick={() => { setEditSchedStart('06:00'); setEditSchedEnd('08:30'); setEditSchedAlbumId('DAY_INFO'); }}
+                                className="px-2 py-0.5 bg-neutral-950 border border-neutral-800 hover:border-amber-500 rounded text-amber-300 text-[10px]"
+                              >
+                                🌅 Manhã / Acordar (06:00 - 08:30)
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => { setEditSchedStart('22:00'); setEditSchedEnd('07:00'); setEditSchedAlbumId('SLEEP'); }}
@@ -2616,7 +3016,9 @@ export default function TravelFrameApp() {
                               ? 'bg-emerald-950/30 border-emerald-500/50 shadow-lg' 
                               : isSleep 
                                 ? 'bg-indigo-950/25 border-indigo-500/30 hover:border-indigo-500/50' 
-                                : 'bg-neutral-950 border-neutral-800 hover:border-neutral-700'
+                                : isDayInfo
+                                  ? 'bg-amber-950/20 border-amber-500/30 hover:border-amber-500/50'
+                                  : 'bg-neutral-950 border-neutral-800 hover:border-neutral-700'
                           }`}
                         >
                           <div className="flex items-center gap-2.5">
@@ -2636,9 +3038,9 @@ export default function TravelFrameApp() {
                             <div className="space-y-1">
                               <div className="flex items-center gap-2">
                                 <span className="text-xs font-bold text-white">
-                                  {isSleep ? '🌙 Modo Dormir' : (albumObj?.name || sched.ruleName || 'Álbum')}
+                                  {isSleep ? '🌙 Modo Dormir' : isDayInfo ? '☀️ Informações do Dia' : (albumObj?.name || sched.ruleName || 'Álbum')}
                                 </span>
-                                <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${isSleep ? 'bg-indigo-500/20 text-indigo-300' : 'bg-sky-500/20 text-sky-400'}`}>
+                                <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${isSleep ? 'bg-indigo-500/20 text-indigo-300' : isDayInfo ? 'bg-amber-500/20 text-amber-300' : 'bg-sky-500/20 text-sky-400'}`}>
                                   {getDeviceDisplayName(sched.deviceId)}
                                 </span>
                                 {isCurrentlyActiveRule && (
@@ -2817,6 +3219,7 @@ export default function TravelFrameApp() {
                               className="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-500"
                             >
                               <option value="all">Apresentar Todos ({mediaList.length} fotos)</option>
+                              <option value="DAY_INFO">☀️ Informações do Dia (Data, Hora e Clima)</option>
                               {albums.map((alb) => (
                                 <option key={alb.id} value={alb.id}>
                                   {alb.name} ({alb.orientation === 'vertical' ? 'Vertical 9:16' : 'Horizontal 16:9'})
@@ -3425,6 +3828,323 @@ export default function TravelFrameApp() {
           </div>
         )}
         
+        {/* 4B. ABA INFORMAÇÕES DO DIA (Data, Hora e Clima Matinal) */}
+        {activeTab === 'day-info' && (() => {
+          const isPortraitPreview = dayInfoPreviewOrientation === 'portrait';
+          const currentClockPos = isPortraitPreview
+            ? (dayInfoConfig.portraitClockPosition || 'top-center')
+            : (dayInfoConfig.clockPosition || 'top-left');
+          const currentWeatherPos = isPortraitPreview
+            ? (dayInfoConfig.portraitWeatherPosition || 'bottom-center')
+            : (dayInfoConfig.weatherPosition || 'top-right');
+
+          return (
+            <div className="flex-1 overflow-y-auto p-4 md:p-8 bg-neutral-950">
+              <div className="max-w-6xl mx-auto space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-neutral-800 pb-4">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2.5 bg-amber-500/10 rounded-xl border border-amber-500/20 text-amber-300">
+                      <Sunrise className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <h2 className="text-xl md:text-2xl font-bold tracking-tight text-white font-serif">Informações do Dia</h2>
+                      <p className="text-xs text-neutral-400 mt-0.5">
+                        Configure data, hora e previsão do tempo para exibir ao acordar (e agendar automaticamente).
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCurrentlySleeping(false);
+                        setActiveSleepReason('');
+                        setSelectedAlbumId('DAY_INFO');
+                        setActiveTab('slideshow');
+                      }}
+                      className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-bold rounded-xl shadow flex items-center gap-1.5 transition active:scale-95"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      <span>Visualizar no Telão</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                  {/* COLUNA ESQUERDA: PREVIEW INTERATIVO (PAISAGEM & RETRATO) */}
+                  <div className="lg:col-span-7 bg-neutral-900 border border-neutral-800 rounded-2xl p-4 md:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                          <Monitor className="w-4 h-4 text-sky-400" />
+                          <span>Pré-visualização & Posição na Tela</span>
+                        </h3>
+                        <p className="text-[11px] text-neutral-400 mt-0.5">
+                          Selecione um bloco abaixo e clique em qualquer quadrante do preview para mover.
+                        </p>
+                      </div>
+
+                      <div className="flex items-center bg-neutral-950 p-1 rounded-xl border border-neutral-800">
+                        <button
+                          type="button"
+                          onClick={() => setDayInfoPreviewOrientation('landscape')}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
+                            !isPortraitPreview ? 'bg-sky-600 text-white shadow' : 'text-neutral-400 hover:text-white'
+                          }`}
+                        >
+                          <Monitor className="w-3.5 h-3.5" />
+                          <span>Paisagem (16:9)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDayInfoPreviewOrientation('portrait')}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
+                            isPortraitPreview ? 'bg-sky-600 text-white shadow' : 'text-neutral-400 hover:text-white'
+                          }`}
+                        >
+                          <Tv className="w-3.5 h-3.5 rotate-90" />
+                          <span>Retrato (9:16)</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Seletor de qual bloco está sendo movido */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-neutral-950 p-2.5 rounded-xl border border-neutral-800">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-neutral-400 font-semibold">Mover bloco:</span>
+                        <button
+                          type="button"
+                          onClick={() => setDayInfoSelectedWidget('clock')}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+                            dayInfoSelectedWidget === 'clock'
+                              ? 'bg-sky-500/20 text-sky-300 border border-sky-500/50'
+                              : 'bg-neutral-900 text-neutral-400 border border-neutral-800 hover:text-white'
+                          }`}
+                        >
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>Data & Hora</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDayInfoSelectedWidget('weather')}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+                            dayInfoSelectedWidget === 'weather'
+                              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/50'
+                              : 'bg-neutral-900 text-neutral-400 border border-neutral-800 hover:text-white'
+                          }`}
+                        >
+                          <CloudSun className="w-3.5 h-3.5" />
+                          <span>Previsão do Tempo</span>
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isPortraitPreview) {
+                              updateDayInfoConfig({
+                                portraitClockPosition: dayInfoConfig.clockPosition,
+                                portraitWeatherPosition: dayInfoConfig.weatherPosition
+                              });
+                            } else {
+                              updateDayInfoConfig({
+                                clockPosition: dayInfoConfig.portraitClockPosition,
+                                weatherPosition: dayInfoConfig.portraitWeatherPosition
+                              });
+                            }
+                          }}
+                          className="text-neutral-400 hover:text-sky-400 transition underline"
+                        >
+                          {isPortraitPreview ? 'Copiar da Paisagem' : 'Copiar do Retrato'}
+                        </button>
+                        <span className="text-neutral-700">|</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDayInfoConfig(DEFAULT_DAY_INFO_CONFIG);
+                            syncWithServer({ settings: { dayInfoConfig: DEFAULT_DAY_INFO_CONFIG } });
+                          }}
+                          className="text-neutral-400 hover:text-rose-400 transition"
+                        >
+                          Restaurar Padrão
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Preview Visual Real */}
+                    <div className="flex items-center justify-center bg-neutral-950/80 rounded-2xl p-4 border border-neutral-800/80 min-h-[360px]">
+                      <div
+                        className={`w-full rounded-xl overflow-hidden border border-white/15 shadow-2xl transition-all duration-300 ${
+                          isPortraitPreview ? 'max-w-[260px] aspect-[9/16]' : 'aspect-video'
+                        }`}
+                      >
+                        {renderDayInfoPanel({ isPortrait: isPortraitPreview, isPreview: true })}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-400 px-1">
+                      <span>
+                        Data & Hora ({isPortraitPreview ? 'Retrato' : 'Paisagem'}):{' '}
+                        <strong className="text-sky-300">
+                          {DAY_INFO_POSITIONS.find(p => p.id === currentClockPos)?.label}
+                        </strong>
+                      </span>
+                      <span>
+                        Clima ({isPortraitPreview ? 'Retrato' : 'Paisagem'}):{' '}
+                        <strong className="text-amber-300">
+                          {DAY_INFO_POSITIONS.find(p => p.id === currentWeatherPos)?.label}
+                        </strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* COLUNA DIREITA: OPÇÕES DE CONTEÚDO, TAMANHO E TEMA */}
+                  <div className="lg:col-span-5 space-y-4">
+                    {/* Grade 3x3 direta para posicionamento preciso */}
+                    <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3">
+                      <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-2">
+                        <LayoutGrid className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Posição ({isPortraitPreview ? 'Modo Retrato' : 'Modo Paisagem'})</span>
+                      </h3>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {DAY_INFO_POSITIONS.map((pos) => {
+                          const hasClock = currentClockPos === pos.id;
+                          const hasWeather = currentWeatherPos === pos.id;
+                          return (
+                            <button
+                              key={pos.id}
+                              type="button"
+                              onClick={() => {
+                                if (isPortraitPreview) {
+                                  updateDayInfoConfig(dayInfoSelectedWidget === 'clock' ? { portraitClockPosition: pos.id } : { portraitWeatherPosition: pos.id });
+                                } else {
+                                  updateDayInfoConfig(dayInfoSelectedWidget === 'clock' ? { clockPosition: pos.id } : { weatherPosition: pos.id });
+                                }
+                              }}
+                              className={`p-2 rounded-lg border text-[11px] font-medium transition flex flex-col items-center justify-center gap-1 min-h-[52px] ${
+                                (dayInfoSelectedWidget === 'clock' && hasClock) || (dayInfoSelectedWidget === 'weather' && hasWeather)
+                                  ? 'bg-sky-500/15 border-sky-500 text-white'
+                                  : 'bg-neutral-950 border-neutral-800 text-neutral-400 hover:border-neutral-700 hover:text-white'
+                              }`}
+                            >
+                              <span>{pos.label}</span>
+                              <div className="flex items-center gap-1">
+                                {hasClock && <span className="w-2 h-2 rounded-full bg-sky-400" title="Data & Hora" />}
+                                {hasWeather && <span className="w-2 h-2 rounded-full bg-amber-400" title="Clima" />}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* O que exibir */}
+                    <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3">
+                      <h3 className="text-xs font-bold text-white uppercase tracking-wider">Elementos Visíveis</h3>
+                      <div className="grid grid-cols-2 gap-2.5 text-xs">
+                        <label className="flex items-center gap-2 cursor-pointer text-neutral-200">
+                          <input type="checkbox" checked={dayInfoConfig.showGreeting} onChange={(e) => updateDayInfoConfig({ showGreeting: e.target.checked })} className="accent-sky-500 rounded" />
+                          <span>Saudação (Bom dia)</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer text-neutral-200">
+                          <input type="checkbox" checked={dayInfoConfig.showClock} onChange={(e) => updateDayInfoConfig({ showClock: e.target.checked })} className="accent-sky-500 rounded" />
+                          <span>Relógio Digital</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer text-neutral-200">
+                          <input type="checkbox" checked={dayInfoConfig.showSeconds} onChange={(e) => updateDayInfoConfig({ showSeconds: e.target.checked })} className="accent-sky-500 rounded" />
+                          <span>Mostrar Segundos</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer text-neutral-200">
+                          <input type="checkbox" checked={dayInfoConfig.showDate} onChange={(e) => updateDayInfoConfig({ showDate: e.target.checked })} className="accent-sky-500 rounded" />
+                          <span>Data Completa</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer text-neutral-200">
+                          <input type="checkbox" checked={dayInfoConfig.showWeather} onChange={(e) => updateDayInfoConfig({ showWeather: e.target.checked })} className="accent-amber-500 rounded" />
+                          <span>Previsão do Tempo</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer text-neutral-200">
+                          <input type="checkbox" checked={dayInfoConfig.showWeatherDetails} onChange={(e) => updateDayInfoConfig({ showWeatherDetails: e.target.checked })} className="accent-amber-500 rounded" />
+                          <span>Mín/Máx & Chuva</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer text-neutral-200 col-span-2">
+                          <input type="checkbox" checked={dayInfoConfig.showForecast} onChange={(e) => updateDayInfoConfig({ showForecast: e.target.checked })} className="accent-amber-500 rounded" />
+                          <span>Previsão dos Próximos 3 Dias</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* Aparência, Tamanhos e Cidade */}
+                    <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3">
+                      <h3 className="text-xs font-bold text-white uppercase tracking-wider">Aparência & Tamanhos</h3>
+
+                      <div>
+                        <label className="text-[11px] text-neutral-400 block mb-1">Nome do Local / Cidade (opcional):</label>
+                        <input
+                          type="text"
+                          placeholder="Ex: Casa, São Paulo, Quarto..."
+                          value={dayInfoConfig.cityName || ''}
+                          onChange={(e) => updateDayInfoConfig({ cityName: e.target.value })}
+                          className="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-500"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="text-[11px] text-neutral-400 block mb-1">Tamanho Relógio:</label>
+                          <select
+                            value={dayInfoConfig.clockSize || 'large'}
+                            onChange={(e) => updateDayInfoConfig({ clockSize: e.target.value })}
+                            className="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-2.5 py-2 text-xs text-white"
+                          >
+                            <option value="medium">Médio</option>
+                            <option value="large">Grande</option>
+                            <option value="xlarge">Extra Grande</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="text-[11px] text-neutral-400 block mb-1">Tamanho Clima:</label>
+                          <select
+                            value={dayInfoConfig.weatherSize || 'large'}
+                            onChange={(e) => updateDayInfoConfig({ weatherSize: e.target.value })}
+                            className="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-2.5 py-2 text-xs text-white"
+                          >
+                            <option value="medium">Médio</option>
+                            <option value="large">Grande</option>
+                            <option value="xlarge">Extra Grande</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] text-neutral-400 block mb-1">Estilo de Fundo:</label>
+                        <select
+                          value={dayInfoConfig.theme || 'aurora-dawn'}
+                          onChange={(e) => updateDayInfoConfig({ theme: e.target.value })}
+                          className="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-2.5 py-2 text-xs text-white"
+                        >
+                          <option value="aurora-dawn">🌅 Amanhecer Suave (Brilho Sutil)</option>
+                          <option value="oled-black">🖤 Preto Puro OLED (Mínima Luz)</option>
+                          <option value="midnight-slate">🌌 Noite Estrelada (Azul Profundo)</option>
+                          <option value="warm-gallery">🖼️ Galeria Quente (Neutro Escuro)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-xl text-[11px] text-amber-200/90 flex items-start gap-2.5">
+                      <CalendarDays className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="font-semibold block text-amber-300">Pronto para agendar!</span>
+                        Vá na aba <strong>Agendamentos</strong> e selecione <strong>☀️ Informações do Dia</strong> para acordar com este painel no horário desejado.
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* 5. ABA GOOGLE FOTOS */}
         {activeTab === 'google' && (
           <div className="flex-1 overflow-y-auto p-4 md:p-10 max-w-4xl mx-auto w-full bg-neutral-950 space-y-6">
@@ -3596,6 +4316,10 @@ export default function TravelFrameApp() {
           <button onClick={() => { setActiveTab('albums'); setViewingAlbumId(null); }} className={`flex flex-col items-center gap-1 text-[10px] ${activeTab === 'albums' ? 'text-sky-400' : 'text-neutral-400'}`}>
             <Layers className="w-4 h-4" />
             <span>Álbuns</span>
+          </button>
+          <button onClick={() => { setActiveTab('day-info'); setViewingAlbumId(null); }} className={`flex flex-col items-center gap-1 text-[10px] ${activeTab === 'day-info' ? 'text-amber-300' : 'text-neutral-400'}`}>
+            <Sunrise className="w-4 h-4" />
+            <span>Dia</span>
           </button>
           <button onClick={() => { setActiveTab('devices'); setViewingAlbumId(null); }} className={`flex flex-col items-center gap-1 text-[10px] ${activeTab === 'devices' ? 'text-emerald-400' : 'text-neutral-400'}`}>
             <Tv className="w-4 h-4" />
